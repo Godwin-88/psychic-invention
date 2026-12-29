@@ -147,6 +147,7 @@ FastAPI (port 8000)   app/main.py
     ├── greeks.rs                  Analytical + numerical Greeks
     ├── monte_carlo.rs             Path simulation
     ├── risk/                      Pre-trade gateway, delta-normal VaR, Kelly sizing, recon
+    ├── alpha/                     Forecast combination, IC skill, calibration, DSR, promotion
     └── performance_monitor.rs     Metrics
 
 Redis (port 6379) — Docker container
@@ -188,6 +189,7 @@ L3  Redis long-TTL      (1 hr,  OHLCV history, news)
 | `app/portfolio_engine.py` | Portfolio moments & performance metrics (Sharpe, Sortino, M2…) |
 | `python/quant_engine/` | **The library** (wheel `quant_engine`): `pricing` (Rust `_core`), `risk`, `vol`, `optimizer`; no web-framework dependency |
 | `python/quant_engine/risk/var.py` | VaR / ES: historical, parametric, Monte Carlo |
+| `python/quant_engine/alpha.py` | Alpha layer — typed wrapper over Rust `src/alpha/`: forecast combination, source skill (IC), calibrated P(win), PSR/DSR, purged k-fold, strategy promotion |
 | `python/quant_engine/risk/gateway.py` | Pre-trade risk gateway, Kelly sizing, reconciliation — typed wrapper over Rust `src/risk/` (JSON in/out, replayable) |
 | `python/quant_engine/optimizer/mvo.py` | Mean-Variance Optimization via cvxpy |
 | `python/quant_engine/optimizer/black_litterman.py` | Black-Litterman model |

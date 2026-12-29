@@ -388,11 +388,14 @@ def size_position(
     max_position_pct: float = 0.20,
     min_quantity: float = 1e-4,
     max_win_prob: float = 0.75,
+    win_prob: Optional[float] = None,
 ) -> SizeResult:
     """Fractional-Kelly size for a signal score in [-1, 1].
 
     The score maps linearly from the breakeven win probability 1/(1+b) at 0
-    (no bet) to `max_win_prob` at ±1. Non-finite inputs size to zero.
+    (no bet) to `max_win_prob` at ±1. Pass `win_prob` (a calibrated P(win),
+    see `quant_engine.alpha.calibrate`) to size from it instead; the score then
+    only sets the direction. Non-finite inputs size to zero.
     """
     if not all(math.isfinite(float(x)) for x in (score, nav, price)):
         return SizeResult(None, 0.0, 0.0, 0.0, "non-finite input")
@@ -401,6 +404,7 @@ def size_position(
         "nav": float(nav),
         "price": float(price),
         "risk_weight": risk_weight,
+        "win_prob": None if win_prob is None else float(win_prob),
         "params": {
             "payoff_odds": payoff_odds,
             "kelly_multiplier": kelly_multiplier,

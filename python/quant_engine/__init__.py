@@ -5,6 +5,8 @@ Subpackages
 pricing    Compiled Rust engine: Black-Scholes, FFT, Heston, American, Monte
            Carlo prices and Greeks (theta per day, vega and rho per 1%).
 risk       Value at Risk and Expected Shortfall (historical, parametric, MC).
+alpha      Forecast combination, source skill (IC), calibrated win probability,
+           deflated Sharpe, purged k-fold and strategy promotion.
 vol        Implied volatility (Brent) and Heston calibration.
 optimizer  MVO, Black-Litterman, risk parity, HRP, Kelly. Needs the
            ``optimizer`` extra (cvxpy) for the convex solvers.
