@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use super::stats::delta_normal_var;
+use super::stats::{delta_normal_var, historical_var_es};
 use super::types::*;
 use crate::greeks::GreeksCalculator;
 
@@ -84,7 +84,7 @@ pub fn instrument_exposure(
         tau,
         limits.risk_free_rate,
         sigma,
-        0.0,
+        q.dividend_yield.filter(|x| x.is_finite()).unwrap_or(0.0),
         opt.right == Right::Call,
     )
     .ok()?;
@@ -391,6 +391,8 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     let mut gross = 0.0;
     let mut delta_post: BTreeMap<String, f64> = BTreeMap::new();
     let mut delta_pre: BTreeMap<String, f64> = BTreeMap::new();
+    let mut gamma_post: BTreeMap<String, f64> = BTreeMap::new();
+    let mut gamma_pre: BTreeMap<String, f64> = BTreeMap::new();
     let mut sector_gross: BTreeMap<String, f64> = BTreeMap::new();
     let (mut vega, mut gamma) = (0.0, 0.0);
     let mut missing: Vec<&str> = Vec::new();
@@ -413,7 +415,9 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         }
         let und = hinst.underlying().to_string();
         *delta_post.entry(und.clone()).or_default() += post * e.dollar_delta;
-        *delta_pre.entry(und).or_default() += pre * e.dollar_delta;
+        *delta_pre.entry(und.clone()).or_default() += pre * e.dollar_delta;
+        *gamma_post.entry(und.clone()).or_default() += post * e.dollar_gamma;
+        *gamma_pre.entry(und).or_default() += pre * e.dollar_gamma;
         vega += post * e.vega;
         gamma += post * e.dollar_gamma;
     }
@@ -477,26 +481,36 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         Some(limits.max_abs_dollar_gamma),
     );
 
+    // VaR: the larger of delta-normal (parametric) and delta-gamma historical
+    // simulation, so fat tails and short convexity are both charged.
     let rh = &portfolio.returns_history;
-    let var_post = delta_normal_var(
-        &delta_post,
-        rh,
-        limits.fallback_daily_vol,
-        limits.var_confidence,
-    );
-    let var_pre = delta_normal_var(
-        &delta_pre,
-        rh,
-        limits.fallback_daily_vol,
-        limits.var_confidence,
-    );
+    let conf = limits.var_confidence;
+    let fb = limits.fallback_daily_vol;
+    let hs_post = historical_var_es(&delta_post, &gamma_post, rh, conf);
+    let hs_pre = historical_var_es(&delta_pre, &gamma_pre, rh, conf);
+    let par_post = delta_normal_var(&delta_post, rh, fb, conf);
+    let par_pre = delta_normal_var(&delta_pre, rh, fb, conf);
+    let var_post = par_post.max(hs_post.map(|x| x.0).unwrap_or(0.0));
+    let var_pre = par_pre.max(hs_pre.map(|x| x.0).unwrap_or(0.0));
     let var_pct = var_post / equity;
+    let model = match hs_post {
+        Some((hv, es)) => format!(
+            "parametric {}, historical {}, ES {}",
+            money(par_post),
+            money(hv),
+            money(es)
+        ),
+        None => format!(
+            "parametric {} (history too short for simulation)",
+            money(par_post)
+        ),
+    };
     c.add(
         "var_budget",
         var_post <= var_pre || var_pct <= limits.var_limit_pct,
         format!(
-            "post-trade 1d {:.0}% VaR {} ({:.2}% of equity)",
-            limits.var_confidence * 100.0,
+            "post-trade 1d {:.0}% VaR {} ({:.2}% of equity; {model})",
+            conf * 100.0,
             money(var_post),
             var_pct * 100.0
         ),
@@ -543,6 +557,7 @@ mod tests {
             ts: NOW - 1.0,
             implied_vol: None,
             underlying_price: None,
+            dividend_yield: None,
         }
     }
 

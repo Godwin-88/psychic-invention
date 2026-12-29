@@ -1,9 +1,15 @@
 //! Position sizing from a signal score: fractional Kelly with caps.
 //!
-//! A score s ∈ [-1, 1] maps to a win probability p = ½ + ¼·|s| at payoff odds
-//! b. Full Kelly is f* = (p·b − (1 − p)) / b; the engine uses a fraction of it
-//! (half by default), scaled by an optional risk weight, capped, and turned
-//! into a notional of `nav · f · max_position_pct`.
+//! A score s ∈ [-1, 1] maps to a win probability at payoff odds b, linearly
+//! from the breakeven p₀ = 1/(1+b) at s = 0 (no edge, no bet) to
+//! `max_win_prob` at |s| = 1. Full Kelly is f* = (p·b − (1 − p)) / b; the
+//! engine uses a fraction of it (half by default, since estimation error in p
+//! makes full Kelly overbet: Thorp, Chan ch. 6), scaled by an optional risk
+//! weight, capped, and turned into a notional of `nav · f · max_position_pct`.
+//!
+//! The mapping starts at breakeven, not ½: with b > 1 a coin flip already has
+//! positive expectancy, so p = ½ + ¼|s| would size a zero-information signal
+//! as a real bet (f* = 1/6 at b = 1.5).
 
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +26,8 @@ pub struct SizingParams {
     pub max_position_pct: f64,
     /// Below this quantity no order is generated.
     pub min_quantity: f64,
+    /// Win probability assigned to a score of ±1.
+    pub max_win_prob: f64,
 }
 
 impl Default for SizingParams {
@@ -30,6 +38,7 @@ impl Default for SizingParams {
             max_fraction: 1.0,
             max_position_pct: 0.20,
             min_quantity: 1e-4,
+            max_win_prob: 0.75,
         }
     }
 }
@@ -60,7 +69,13 @@ pub fn kelly_fraction(score: f64, risk_weight: Option<f64>, p: &SizingParams) ->
         return 0.0;
     }
     let s = score.abs().min(1.0);
-    let win = 0.5 + 0.25 * s;
+    let breakeven = 1.0 / (1.0 + p.payoff_odds);
+    let top = if p.max_win_prob.is_finite() {
+        p.max_win_prob.clamp(breakeven, 1.0)
+    } else {
+        breakeven
+    };
+    let win = breakeven + s * (top - breakeven);
     let full = (win * p.payoff_odds - (1.0 - win)) / p.payoff_odds;
     let mut f = full.max(0.0) * p.kelly_multiplier;
     if let Some(w) = risk_weight.filter(|w| w.is_finite() && *w > 0.0 && *w <= 1.0) {
@@ -115,6 +130,21 @@ mod tests {
         assert_eq!(kelly_fraction(f64::NAN, None, &p), 0.0);
         // Scores beyond 1 are clipped, not extrapolated.
         assert_eq!(kelly_fraction(5.0, None, &p), kelly_fraction(1.0, None, &p));
+    }
+
+    #[test]
+    fn no_information_means_no_bet() {
+        // Continuous at 0 and monotone: a tiny score gets a tiny bet.
+        let p = SizingParams::default();
+        assert!(kelly_fraction(1e-9, None, &p) < 1e-9);
+        let fs: Vec<f64> = (0..=20)
+            .map(|i| kelly_fraction(i as f64 / 20.0, None, &p))
+            .collect();
+        assert!(fs.windows(2).all(|w| w[1] >= w[0]));
+        // Linear in s: at b = 1.5, f* = (2.5p − 1)/1.5 and p is linear, so f is too.
+        assert!(
+            (kelly_fraction(0.5, None, &p) - 0.5 * kelly_fraction(1.0, None, &p)).abs() < 1e-12
+        );
     }
 
     #[test]

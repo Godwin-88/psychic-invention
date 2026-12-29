@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Union
+from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple, Union
 
 from quant_engine import _core
 
@@ -125,6 +125,7 @@ class Quote:
     implied_vol: Optional[float] = None
     underlying_price: Optional[float] = None
     source: str = ""
+    dividend_yield: Optional[float] = None  # continuous yield of the underlying
 
     @property
     def mid(self) -> float:
@@ -140,6 +141,7 @@ class Quote:
             "ts": _epoch(self.ts),
             "implied_vol": self.implied_vol,
             "underlying_price": self.underlying_price,
+            "dividend_yield": self.dividend_yield,
         }
 
 
@@ -384,8 +386,13 @@ def size_position(
     max_fraction: float = 1.0,
     max_position_pct: float = 0.20,
     min_quantity: float = 1e-4,
+    max_win_prob: float = 0.75,
 ) -> SizeResult:
-    """Fractional-Kelly size for a signal score in [-1, 1]."""
+    """Fractional-Kelly size for a signal score in [-1, 1].
+
+    The score maps linearly from the breakeven win probability 1/(1+b) at 0
+    (no bet) to `max_win_prob` at ±1.
+    """
     req = {
         "score": float(score),
         "nav": float(nav),
@@ -397,6 +404,7 @@ def size_position(
             "max_fraction": max_fraction,
             "max_position_pct": max_position_pct,
             "min_quantity": min_quantity,
+            "max_win_prob": max_win_prob,
         },
     }
     return SizeResult(
@@ -422,6 +430,28 @@ def portfolio_var(
         "confidence": confidence,
     }
     return float(_core.risk_portfolio_var_json(json.dumps(req)))
+
+
+def historical_var_es(
+    delta: Mapping[str, float],
+    returns: Mapping[str, Sequence[float]],
+    gamma: Optional[Mapping[str, float]] = None,
+    confidence: float = 0.99,
+) -> Optional[Tuple[float, float]]:
+    """Delta-gamma historical-simulation 1-day (VaR, ES), the gateway's tail model.
+
+    Daily P&L = Σ Δ$·r + Γ$·(r/1%)², with Γ$ the $ P&L of a 1% move from
+    convexity (½·Γ·(0.01·S)²·multiplier). Needs ≥100 common returns per
+    exposed name; returns None otherwise.
+    """
+    req = {
+        "delta": {k: float(v) for k, v in delta.items()},
+        "gamma": {k: float(v) for k, v in (gamma or {}).items()},
+        "returns": {k: [float(x) for x in v] for k, v in returns.items()},
+        "confidence": confidence,
+    }
+    r = _core.risk_historical_var_json(json.dumps(req))
+    return None if r is None else (float(r[0]), float(r[1]))
 
 
 def incremental_var(

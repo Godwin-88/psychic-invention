@@ -134,6 +134,9 @@ pub struct Quote {
     pub implied_vol: Option<f64>,
     #[serde(default)]
     pub underlying_price: Option<f64>,
+    /// Continuous dividend yield of the underlying, for option Greeks.
+    #[serde(default)]
+    pub dividend_yield: Option<f64>,
 }
 
 impl Quote {

@@ -146,9 +146,105 @@ pub fn delta_normal_var(
     norm_ppf(confidence) * var.max(0.0).sqrt()
 }
 
+/// Fewest common daily returns before historical simulation is used.
+pub const MIN_HS_HISTORY: usize = 100;
+
+/// Historical-simulation 1-day VaR and expected shortfall (both positive) of a
+/// book with $-delta and $-gamma exposures per underlying.
+///
+/// Each day's P&L is Σᵢ Δ$ᵢ·rᵢ + Γ$ᵢ·(rᵢ/0.01)², where Γ$ = ½·Γ·(1% of S)²·m:
+/// the delta-gamma expansion, so short convexity shows up in the tail that a
+/// delta-only model misses. Uses the most recent window that every name
+/// shares; returns `None` if any exposed name has fewer than
+/// `MIN_HS_HISTORY` returns (the caller then relies on the parametric model).
+/// VaR is the k-th worst loss and ES the mean of the k worst, k = ⌈(1−c)·n⌉.
+pub fn historical_var_es(
+    delta: &BTreeMap<String, f64>,
+    gamma: &BTreeMap<String, f64>,
+    returns: &BTreeMap<String, Vec<f64>>,
+    confidence: f64,
+) -> Option<(f64, f64)> {
+    let names: Vec<&String> = delta
+        .keys()
+        .chain(gamma.keys())
+        .filter(|k| {
+            delta.get(*k).copied().unwrap_or(0.0) != 0.0
+                || gamma.get(*k).copied().unwrap_or(0.0) != 0.0
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if names.is_empty() {
+        return Some((0.0, 0.0));
+    }
+    let mut len = usize::MAX;
+    for n in &names {
+        let r = returns.get(*n)?;
+        if r.len() < MIN_HS_HISTORY || !r.iter().all(|x| x.is_finite()) {
+            return None;
+        }
+        len = len.min(r.len());
+    }
+    let mut losses: Vec<f64> = (0..len)
+        .map(|t| {
+            -names
+                .iter()
+                .map(|n| {
+                    let r = &returns[*n];
+                    let x = r[r.len() - len + t];
+                    delta.get(*n).copied().unwrap_or(0.0) * x
+                        + gamma.get(*n).copied().unwrap_or(0.0) * (x / 0.01).powi(2)
+                })
+                .sum::<f64>()
+        })
+        .collect();
+    losses.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    let k = (((1.0 - confidence) * len as f64 - 1e-9).ceil() as usize).clamp(1, len);
+    let var = losses[k - 1].max(0.0);
+    let es = (losses[..k].iter().sum::<f64>() / k as f64).max(0.0);
+    Some((var, es))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historical_sim_sees_fat_tails_and_short_gamma() {
+        // Mostly calm days with a few crashes: Gaussian VaR understates the tail.
+        let ret: Vec<f64> = (0..500)
+            .map(|i| {
+                if i % 100 == 0 {
+                    -0.08
+                } else if i % 2 == 0 {
+                    0.005
+                } else {
+                    -0.005
+                }
+            })
+            .collect();
+        let mut h = BTreeMap::new();
+        h.insert("A".to_string(), ret);
+        let mut d = BTreeMap::new();
+        d.insert("A".to_string(), 1e6);
+        let g = BTreeMap::new();
+        let (hs, es) = historical_var_es(&d, &g, &h, 0.99).unwrap();
+        let normal = delta_normal_var(&d, &h, 0.03, 0.99);
+        assert!(hs > normal, "hs {hs} normal {normal}");
+        assert!((hs - 80_000.0).abs() < 1e-6 && (es - 80_000.0).abs() < 1e-6);
+        // A delta-hedged short straddle: zero delta, negative gamma. Delta-only VaR is 0.
+        let mut d0 = BTreeMap::new();
+        d0.insert("A".to_string(), 0.0);
+        let mut g0 = BTreeMap::new();
+        g0.insert("A".to_string(), -5_000.0); // -$5k per 1% move squared
+        let (v, _) = historical_var_es(&d0, &g0, &h, 0.99).unwrap();
+        assert!((v - 5_000.0 * 64.0).abs() < 1e-6);
+        assert_eq!(delta_normal_var(&d0, &h, 0.03, 0.99), 0.0);
+        // Too little history: no historical estimate.
+        let mut short = BTreeMap::new();
+        short.insert("A".to_string(), vec![0.01; 50]);
+        assert!(historical_var_es(&d, &g, &short, 0.99).is_none());
+    }
 
     #[test]
     fn ppf_matches_known_quantiles() {

@@ -78,6 +78,26 @@ pub fn risk_portfolio_var_json(request: &str) -> PyResult<f64> {
     ))
 }
 
+#[derive(serde::Deserialize)]
+struct HistVarRequest {
+    delta: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
+    gamma: std::collections::BTreeMap<String, f64>,
+    returns: std::collections::BTreeMap<String, Vec<f64>>,
+    #[serde(default = "default_confidence")]
+    confidence: f64,
+}
+
+/// Delta-gamma historical-simulation 1-day (VaR, ES); `None` if history is too short.
+#[pyfunction]
+pub fn risk_historical_var_json(request: &str) -> PyResult<Option<(f64, f64)>> {
+    let r: HistVarRequest = parse("historical VaR request", request)?;
+    if !(r.confidence > 0.0 && r.confidence < 1.0) {
+        return Err(PyValueError::new_err("confidence must be in (0, 1)"));
+    }
+    Ok(stats::historical_var_es(&r.delta, &r.gamma, &r.returns, r.confidence))
+}
+
 /// Inverse standard normal CDF.
 #[pyfunction]
 pub fn norm_ppf(p: f64) -> f64 {
