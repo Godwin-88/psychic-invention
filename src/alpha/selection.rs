@@ -27,7 +27,7 @@ use crate::black_scholes::norm_cdf;
 use crate::risk::stats::norm_ppf;
 use serde::{Deserialize, Serialize};
 
-pub const EULER_GAMMA: f64 = 0.577_215_664_901_532_9;
+pub const EULER_GAMMA: f64 = std::f64::consts::EULER_GAMMA;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SharpeStats {
