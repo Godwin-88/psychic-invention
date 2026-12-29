@@ -1,0 +1,310 @@
+//! Data types of the risk engine. Every type (de)serialises to JSON, which is
+//! the engine's interface to Python: one request in, one decision out.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const SECONDS_PER_DAY: f64 = 86_400.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AssetClass {
+    Equity,
+    Option,
+    Crypto,
+}
+
+impl AssetClass {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AssetClass::Equity => "equity",
+            AssetClass::Option => "option",
+            AssetClass::Crypto => "crypto",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Right {
+    Call,
+    Put,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OptionSpec {
+    pub underlying: String,
+    pub strike: f64,
+    /// Expiry date, `YYYY-MM-DD`.
+    pub expiry: String,
+    pub right: Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Instrument {
+    pub symbol: String,
+    #[serde(default = "default_asset_class")]
+    pub asset_class: AssetClass,
+    /// Units per contract. Options default to 100 when omitted.
+    #[serde(default)]
+    pub multiplier: Option<f64>,
+    #[serde(default)]
+    pub option: Option<OptionSpec>,
+    #[serde(default)]
+    pub sector: Option<String>,
+}
+
+fn default_asset_class() -> AssetClass {
+    AssetClass::Equity
+}
+
+impl Instrument {
+    pub fn underlying(&self) -> &str {
+        self.option
+            .as_ref()
+            .map(|o| o.underlying.as_str())
+            .unwrap_or(&self.symbol)
+    }
+
+    pub fn multiplier(&self) -> f64 {
+        match (self.multiplier, self.asset_class) {
+            (Some(m), _) if m > 0.0 => m,
+            (_, AssetClass::Option) => 100.0,
+            _ => 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Buy,
+    Sell,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OrderType {
+    Market,
+    Limit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrderProposal {
+    pub instrument: Instrument,
+    pub side: Side,
+    pub quantity: f64,
+    #[serde(default = "default_order_type")]
+    pub order_type: OrderType,
+    #[serde(default)]
+    pub limit_price: Option<f64>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+fn default_order_type() -> OrderType {
+    OrderType::Market
+}
+
+impl OrderProposal {
+    pub fn signed_qty(&self) -> f64 {
+        match self.side {
+            Side::Buy => self.quantity,
+            Side::Sell => -self.quantity,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Holding {
+    pub instrument: Instrument,
+    /// Signed quantity: negative is short.
+    pub quantity: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Quote {
+    pub bid: f64,
+    pub ask: f64,
+    #[serde(default)]
+    pub last: f64,
+    /// Quote time, seconds since the Unix epoch (UTC).
+    pub ts: f64,
+    #[serde(default)]
+    pub implied_vol: Option<f64>,
+    #[serde(default)]
+    pub underlying_price: Option<f64>,
+}
+
+impl Quote {
+    pub fn mid(&self) -> f64 {
+        if self.bid > 0.0 && self.ask > 0.0 {
+            0.5 * (self.bid + self.ask)
+        } else {
+            self.last
+        }
+    }
+
+    pub fn spread(&self) -> f64 {
+        if self.bid > 0.0 && self.ask > 0.0 {
+            (self.ask - self.bid).max(0.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PortfolioSnapshot {
+    pub equity: f64,
+    #[serde(default)]
+    pub holdings: Vec<Holding>,
+    #[serde(default)]
+    pub peak_equity: Option<f64>,
+    #[serde(default)]
+    pub day_start_equity: Option<f64>,
+    /// Times of recently submitted orders, epoch seconds.
+    #[serde(default)]
+    pub recent_order_times: Vec<f64>,
+    /// Daily returns per underlying, oldest first, for the VaR check.
+    #[serde(default)]
+    pub returns_history: BTreeMap<String, Vec<f64>>,
+    #[serde(default)]
+    pub kill_switch: bool,
+    #[serde(default)]
+    pub kill_switch_reason: Option<String>,
+    /// Trading date `YYYY-MM-DD` for option expiries; defaults to the UTC date of `now`.
+    #[serde(default)]
+    pub today: Option<String>,
+}
+
+/// Limits. Monetary limits are in account currency; `*_pct` are fractions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RiskLimits {
+    pub max_order_notional: f64,
+    pub max_position_notional: f64,
+    /// Gross exposure / equity.
+    pub max_gross_exposure_pct: f64,
+    /// |$ delta of one underlying| / equity.
+    pub max_concentration_pct: f64,
+    /// Gross exposure of one sector / equity; `None` disables the check.
+    pub max_sector_pct: Option<f64>,
+    pub max_orders_per_minute: u32,
+    /// Limit price vs mid.
+    pub price_collar_bps: f64,
+    pub max_spread_bps: f64,
+    pub max_quote_age_seconds: f64,
+    /// From the equity high-water mark.
+    pub max_drawdown_pct: f64,
+    pub max_daily_loss_pct: f64,
+    /// Post-trade 1-day VaR / equity at `var_confidence`.
+    pub var_limit_pct: f64,
+    pub var_confidence: f64,
+    pub max_abs_dollar_delta: f64,
+    /// $ per vol point.
+    pub max_abs_vega: f64,
+    /// ½·Γ·(1% of spot)²·multiplier, summed.
+    pub max_abs_dollar_gamma: f64,
+    pub allow_short: bool,
+    pub allowed_asset_classes: Vec<AssetClass>,
+    pub restricted_symbols: Vec<String>,
+    pub risk_free_rate: f64,
+    pub default_option_iv: f64,
+    /// Daily vol assumed for an underlying with under 20 returns.
+    pub fallback_daily_vol: f64,
+}
+
+impl Default for RiskLimits {
+    fn default() -> Self {
+        RiskLimits {
+            max_order_notional: 100_000.0,
+            max_position_notional: 250_000.0,
+            max_gross_exposure_pct: 2.0,
+            max_concentration_pct: 0.25,
+            max_sector_pct: None,
+            max_orders_per_minute: 30,
+            price_collar_bps: 200.0,
+            max_spread_bps: 500.0,
+            max_quote_age_seconds: 60.0,
+            max_drawdown_pct: 0.10,
+            max_daily_loss_pct: 0.03,
+            var_limit_pct: 0.05,
+            var_confidence: 0.99,
+            max_abs_dollar_delta: 500_000.0,
+            max_abs_vega: 20_000.0,
+            max_abs_dollar_gamma: 50_000.0,
+            allow_short: true,
+            allowed_asset_classes: vec![AssetClass::Equity, AssetClass::Option, AssetClass::Crypto],
+            restricted_symbols: vec![],
+            risk_free_rate: 0.04,
+            default_option_iv: 0.30,
+            fallback_daily_vol: 0.03,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckResult {
+    pub name: String,
+    pub passed: bool,
+    pub detail: String,
+    pub value: Option<f64>,
+    pub limit: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RiskDecision {
+    pub approved: bool,
+    pub reason: String,
+    pub reference_price: Option<f64>,
+    pub order_notional: Option<f64>,
+    pub risk_reducing: bool,
+    pub checks: Vec<CheckResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvaluateRequest {
+    pub order: OrderProposal,
+    pub portfolio: PortfolioSnapshot,
+    pub quotes: BTreeMap<String, Quote>,
+    #[serde(default)]
+    pub limits: RiskLimits,
+    /// Decision time, epoch seconds. Explicit so decisions replay exactly.
+    pub now: f64,
+}
+
+/// Days since 1970-01-01 of a `YYYY-MM-DD` date (proleptic Gregorian).
+pub fn days_from_civil(date: &str) -> Option<i64> {
+    let mut it = date.trim().splitn(3, '-');
+    let y: i64 = it.next()?.parse().ok()?;
+    let m: i64 = it.next()?.parse().ok()?;
+    let d: i64 = it.next()?.get(0..2).unwrap_or("").parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn civil_dates() {
+        assert_eq!(days_from_civil("1970-01-01"), Some(0));
+        assert_eq!(days_from_civil("2000-03-01"), Some(11_017));
+        assert_eq!(
+            days_from_civil("2026-12-18").unwrap() - days_from_civil("2026-11-18").unwrap(),
+            30
+        );
+        assert_eq!(days_from_civil("2026-13-01"), None);
+        assert_eq!(days_from_civil("garbage"), None);
+    }
+}

@@ -8,6 +8,7 @@ pub mod fft_pricing_enhanced;
 pub mod heston;
 pub mod greeks;
 pub mod performance_monitor;
+pub mod risk;
 
 #[cfg(test)]
 mod fft_pricing_tests;
@@ -68,6 +69,13 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(greeks::calculate_heston_put_greeks, m)?)?;
     
     // Phase 6 - Performance Monitoring
+    // Risk engine (pre-trade gateway, sizing, reconciliation)
+    m.add_function(wrap_pyfunction!(risk::risk_evaluate_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_size_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_reconcile_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_default_limits_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::norm_ppf, m)?)?;
+
     m.add_function(wrap_pyfunction!(performance_monitor::get_performance_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(performance_monitor::clear_performance_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(performance_monitor::get_all_operation_names, m)?)?;
