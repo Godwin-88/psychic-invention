@@ -1,5 +1,5 @@
 import pytest
-import pricing_engine
+from quant_engine import pricing as pricing_engine
 
 # Known Black-Scholes values for S=100, K=100, T=1, r=0.05, sigma=0.2:
 EXPECTED_CALL = 10.4506

@@ -8,6 +8,8 @@ pub mod fft_pricing_enhanced;
 pub mod heston;
 pub mod greeks;
 pub mod performance_monitor;
+pub mod risk;
+pub mod alpha;
 
 #[cfg(test)]
 mod fft_pricing_tests;
@@ -19,6 +21,7 @@ mod greeks_tests;
 mod greeks_core_tests;
 
 #[pymodule]
+#[pyo3(name = "_core")]
 pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Phase 1 - Black-Scholes (Optimized)
     m.add_function(wrap_pyfunction!(black_scholes::price_call, m)?)?;
@@ -67,6 +70,26 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(greeks::calculate_heston_put_greeks, m)?)?;
     
     // Phase 6 - Performance Monitoring
+    // Risk engine (pre-trade gateway, sizing, reconciliation)
+    m.add_function(wrap_pyfunction!(risk::risk_evaluate_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_size_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_reconcile_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_default_limits_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_portfolio_var_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_historical_var_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::norm_ppf, m)?)?;
+
+    // Alpha layer (forecast combination, skill, calibration, promotion)
+    m.add_function(wrap_pyfunction!(alpha::alpha_combine_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_skill_update_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_skill_posterior_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_calibrate_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_calibration_metrics_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_bin_of, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_sharpe_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_purged_kfold_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_promotion_json, m)?)?;
+
     m.add_function(wrap_pyfunction!(performance_monitor::get_performance_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(performance_monitor::clear_performance_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(performance_monitor::get_all_operation_names, m)?)?;

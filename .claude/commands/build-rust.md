@@ -10,7 +10,7 @@ Build the Rust core and relink it as a Python extension module using maturin.
    - If the user wants a production/release build, run `maturin develop --release`.
 4. Verify the build succeeded by running a quick smoke test:
    ```python
-   python -c "import pricing_engine; print('pricing_engine loaded:', pricing_engine.__doc__)"
+   python -c "from quant_engine import pricing; print('quant_engine loaded:', pricing.price_call(100, 100, 1.0, 0.05, 0.2))"
    ```
 5. Report what was built and whether the smoke test passed.
 

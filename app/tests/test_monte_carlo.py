@@ -1,5 +1,5 @@
 import pytest
-import pricing_engine
+from quant_engine import pricing as pricing_engine
 
 # Monte Carlo should approximate Black-Scholes value within tolerance
 def test_call_mc():

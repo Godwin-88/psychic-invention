@@ -313,7 +313,7 @@ else
     else
         if ! command -v maturin &>/dev/null; then
             warn "maturin not found — installing..."
-            pip install maturin==1.4.0 -q
+            pip install "maturin>=1.5,<2" -q
         fi
 
         info "Building Rust core with maturin..."
@@ -325,10 +325,10 @@ else
         fi
         success "Rust pricing engine built."
 
-        if python -c "import pricing_engine" 2>/dev/null; then
-            success "pricing_engine module verified (Rust)."
+        if python -c "from quant_engine import pricing" 2>/dev/null; then
+            success "quant_engine Rust extension verified."
         else
-            warn "pricing_engine import failed — falling back to mock."
+            warn "quant_engine Rust extension not importable — falling back to mock."
         fi
     fi
 fi

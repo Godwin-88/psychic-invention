@@ -3,7 +3,7 @@
 ## Overview
 
 FastAPI application (`app/`) that exposes all financial computation endpoints.
-The Rust core (`src/`) is compiled as a Python extension module (`pricing_engine`) via **maturin / PyO3**.
+The Rust core (`src/`) is compiled as the Python extension `quant_engine._core` (imported as `quant_engine.pricing`) via **maturin / PyO3**; VaR, vol and optimizer code live in `python/quant_engine/`.
 
 ---
 
@@ -40,7 +40,7 @@ uvicorn app.main:app --reload --port 8000
 - All **Transact** tab routes: `/portfolio/*`, `/risk/*`, `/optimize/*`, `/blotter/*`, `/scenarios/*`, `/factors/*`, `/heston/*`, `/vol/*`.
 - Each route validates input, calls domain logic, returns JSON.
 
-### Pricing Domain (`src/*.rs` compiled as `pricing_engine`)
+### Pricing Domain (`src/*.rs` compiled as `quant_engine._core`)
 
 | Function | Description |
 |----------|-------------|
@@ -61,13 +61,13 @@ Returns `PortfolioMoments` and `PerformanceMetrics` dataclasses.
 - Moments: return, variance, vol, beta, systematic/non-systematic risk, skewness, kurtosis.
 - Performance: Sharpe, Treynor, Sortino, M2, M2-Sortino, IR, Appraisal Ratio, CAPM alpha.
 
-### `app/risk/var_engine.py`
+### `python/quant_engine/risk/var.py`
 ```python
 compute_var_all_methods(returns, weights, alpha, horizon_days, portfolio_value, include_mc, mc_simulations)
 # Returns dict with historical, parametric, and Monte Carlo VaR + ES
 ```
 
-### `app/optimizer/`
+### `python/quant_engine/optimizer/`
 
 | Module | Function | Method |
 |--------|----------|--------|
@@ -92,7 +92,7 @@ compute_var_all_methods(returns, weights, alpha, horizon_days, portfolio_value, 
 - `smart_beta.py`: Quintile sort or signal-weighted long-short portfolios.
 - `crowding.py`: Pairwise correlation-based crowding index.
 
-### `app/vol/calibration.py`
+### `python/quant_engine/vol/calibration.py`
 - `implied_vol_bs`: Brent IV solver with no-arbitrage bound checks; raises `ImpliedVolError`; supports puts and dividend yield `q`.
 - `heston_calibrate`: vega-weighted (≈ IV-space) bounded least squares, multi-start; Feller optional (`enforce_feller`). Uses `price_heston_calls_batch` (Rust, parallel).
 

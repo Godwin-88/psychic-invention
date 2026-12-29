@@ -1,7 +1,7 @@
 import math
 import pytest
 try:
-    import pricing_engine
+    from quant_engine import pricing as pricing_engine
 except ImportError:
     # Use mock implementation if Rust module isn't available
     import pricing_engine_mock as pricing_engine

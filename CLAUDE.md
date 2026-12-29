@@ -53,7 +53,12 @@ maturin develop               # dev build (fast, unoptimised)
 maturin develop --release     # release build (production performance)
 maturin build --release       # abi3 wheel (Python >= 3.10) → target/wheels/
 ```
-> If Rust is unavailable the server falls back to `pricing_engine_mock.py` automatically.
+> The wheel is the `quant_engine` library: the Rust extension (`quant_engine._core`, re-exported as
+> `quant_engine.pricing`) plus the risk / vol / optimizer packages from `python/quant_engine/`.
+> `app/` imports from it. In a source checkout without a build, `app` adds `python/` to the path and
+> the server falls back to `pricing_engine_mock.py`; `quant_engine.pricing` itself never falls back.
+> Release: push a tag `vX.Y.Z` matching `pyproject.toml`'s version → `.github/workflows/release.yml`
+> attaches the wheels to a GitHub release.
 
 ### Run Backend API
 ```bash
@@ -141,6 +146,8 @@ FastAPI (port 8000)   app/main.py
     ├── heston.rs                  Stochastic vol (numerical integration)
     ├── greeks.rs                  Analytical + numerical Greeks
     ├── monte_carlo.rs             Path simulation
+    ├── risk/                      Pre-trade gateway, delta-normal VaR, Kelly sizing, recon
+    ├── alpha/                     Forecast combination, IC skill, calibration, DSR, promotion
     └── performance_monitor.rs     Metrics
 
 Redis (port 6379) — Docker container
@@ -180,12 +187,15 @@ L3  Redis long-TTL      (1 hr,  OHLCV history, news)
 | `app/main.py` | FastAPI app, CORS, middleware, all pricing endpoints |
 | `app/transact_routes.py` | Transact-tab routes: portfolio, risk, optimizer, blotter, scenarios, factors |
 | `app/portfolio_engine.py` | Portfolio moments & performance metrics (Sharpe, Sortino, M2…) |
-| `app/risk/var_engine.py` | VaR / ES: historical, parametric, Monte Carlo |
-| `app/optimizer/mvo.py` | Mean-Variance Optimization via cvxpy |
-| `app/optimizer/black_litterman.py` | Black-Litterman model |
-| `app/optimizer/hrp.py` | Hierarchical Risk Parity |
-| `app/optimizer/risk_parity.py` | ERC / Relaxed Risk Parity |
-| `app/optimizer/kelly.py` | Kelly criterion (single & multi-asset) |
+| `python/quant_engine/` | **The library** (wheel `quant_engine`): `pricing` (Rust `_core`), `risk`, `vol`, `optimizer`; no web-framework dependency |
+| `python/quant_engine/risk/var.py` | VaR / ES: historical, parametric, Monte Carlo |
+| `python/quant_engine/alpha.py` | Alpha layer — typed wrapper over Rust `src/alpha/`: forecast combination, source skill (IC), calibrated P(win), PSR/DSR, purged k-fold, strategy promotion |
+| `python/quant_engine/risk/gateway.py` | Pre-trade risk gateway, Kelly sizing, reconciliation — typed wrapper over Rust `src/risk/` (JSON in/out, replayable) |
+| `python/quant_engine/optimizer/mvo.py` | Mean-Variance Optimization via cvxpy |
+| `python/quant_engine/optimizer/black_litterman.py` | Black-Litterman model |
+| `python/quant_engine/optimizer/hrp.py` | Hierarchical Risk Parity |
+| `python/quant_engine/optimizer/risk_parity.py` | ERC / Relaxed Risk Parity |
+| `python/quant_engine/optimizer/kelly.py` | Kelly criterion (single & multi-asset) |
 | `app/blotter/trade_store.py` | In-memory trade blotter |
 | `app/blotter/attribution.py` | Performance attribution (alpha, beta, factor, residual) |
 | `app/scenarios/scenario_engine.py` | Custom & historical stress tests (GFC, COVID, Quant Melt) |
@@ -195,7 +205,8 @@ L3  Redis long-TTL      (1 hr,  OHLCV history, news)
 | `app/factors/fama_macbeth.py` | Fama-MacBeth two-stage regression |
 | `app/factors/smart_beta.py` | Quintile & signal-weighted smart beta |
 | `app/factors/crowding.py` | Factor crowding / herding index |
-| `app/vol/calibration.py` | Heston calibration (vega-weighted least squares) & implied vol (Brent) |
+| `app/tests/test_theory_reading_list.py` | Engine vs textbook results (Hull, Baxter & Rennie, Gatheral, Taleb, Chan); see the Quant Engineering Standard |
+| `python/quant_engine/vol/calibration.py` | Heston calibration (vega-weighted least squares) & implied vol (Brent) |
 | `app/higher_moments.py` | Coskewness matrix |
 | `app/deriv_api_client.py` | Deriv API WebSocket client + L1/L2 cache |
 | `app/market_data_endpoints.py` | Market data FastAPI router |
@@ -250,7 +261,7 @@ VITE_ENABLE_DEMO=true
 
 ## Common Pitfalls
 
-1. **Import error for `pricing_engine`** — Rust library not built. Run `maturin develop` first.
+1. **`cannot import name '_core' from 'quant_engine'`** — Rust extension not built. Run `maturin develop` (or install the wheel) first.
 2. **cvxpy not installed** → MVO/Kelly endpoints return 503. `pip install cvxpy`.
 3. **Port 8000 in use** → Kill existing process: `lsof -ti:8000 | xargs kill -9`.
 4. **CORS errors in browser** — Allowed origins come from `CORS_ORIGINS` (default `localhost:3000`). Add your frontend origin there.
@@ -281,3 +292,65 @@ VITE_ENABLE_DEMO=true
 - **TypeScript**: strict mode, functional components, custom hooks for API calls.
 - **API responses**: always JSON with a `model` field identifying the pricing model used.
 - **Error handling**: raise `HTTPException` with descriptive `detail` strings; never swallow exceptions silently.
+
+---
+
+## Quant Engineering Standard (mandatory)
+
+This is a pricing and risk engine that real orders depend on. Every change to a model,
+a risk check, sizing or anything that turns numbers into orders meets this bar. "The tests
+pass" is not the bar; "the engine agrees with the theory" is.
+
+### 1. Cite the theory
+- State the result being implemented and where it comes from (book, chapter, paper) in the
+  doc comment: e.g. "Merton (1973): price(S, q) = price(S·e^(−qT), 0)", "Hull ch. 21".
+- State conventions explicitly: units of every Greek (vega/rho per 1 vol-point, theta per
+  calendar day), day count, compounding, sign conventions, $-delta vs share delta,
+  contract multiplier.
+- Reference reading list (the canon this repo is checked against): Baxter & Rennie
+  *Financial Calculus*; Hull *Options, Futures and Other Derivatives*; Gatheral
+  *The Volatility Surface*; Taleb *Dynamic Hedging* and *Statistical Consequences of Fat
+  Tails*; Sinclair *Volatility Trading*; Chan *Quantitative Trading*.
+
+### 2. Test against known results, not snapshots
+Every model change ships tests from these families (see
+`app/tests/test_theory_reading_list.py` for the pattern):
+- **Closed-form benchmarks**: published worked examples (Hull's examples to the printed
+  precision).
+- **Identities to machine precision**: put-call parity with dividends, Δc − Δp = e^(−qT),
+  the BS PDE Θ + (r−q)SΔ + ½σ²S²Γ = rV, vega = Γ·S²·σ·T.
+- **No-arbitrage bounds**: price bounds, monotone and convex in strike (butterflies ≥ 0),
+  Breeden-Litzenberger density integrates to 1, calendar monotonicity.
+- **Limiting cases**: σ → 0, deep ITM/OTM, T → 0, Heston ξ → 0 equals BS, American call
+  with q = 0 equals European.
+- **Cross-method agreement**: analytic vs finite differences vs FFT vs Monte Carlo
+  (MC within k standard errors, with k and the false-alarm rate stated).
+- **Risk models**: VaR homogeneity and sign symmetry, perfect hedge → 0, subadditivity
+  where it should hold; fat-tailed data must show historical VaR > Gaussian and ES ≥ VaR.
+- Tolerances are justified in the test (O(h²) FD error, tree convergence, MC error), never
+  loosened to make a test pass without explaining why.
+
+### 3. Numerics
+- No catastrophic cancellation: rewrite differences of near-equal quantities
+  analytically (e.g. Heston: (b − d)/ξ² = −(iu + u²)/(b + d), complex log1p).
+- No unbounded loops: every iterative or adaptive routine has an iteration or evaluation
+  budget and reports non-convergence instead of hanging.
+- Validate inputs at the boundary (finite, positive where required, confidence in (0,1));
+  a pricer returns an error, never NaN silently.
+- Quantile indices: guard floating error (⌈(1−c)·n − ε⌉).
+
+### 4. Risk decisions fail closed and are replayable
+- Missing, stale or crossed market data, missing history, an unavailable control store,
+  or a failed audit write → reject, with the reason.
+- Decisions are pure functions of a recorded request (no wall clock or I/O inside); the
+  request is stored and replay must give an identical decision.
+- Charge the risk the model can miss: VaR is the larger of parametric and delta-gamma
+  historical simulation, so fat tails and short convexity are both charged.
+- Sizing: no information → no bet (Kelly fraction continuous at zero); fractional
+  Kelly by default because p is estimated.
+
+### 5. Process
+- Rust holds every number and every risk decision; Python orchestrates and does I/O.
+- A model change without a theory test is incomplete. A bug found by a theory test gets a
+  regression test named after the failure.
+- Never weaken a check, skip a test, or widen a limit to get green.

@@ -1,7 +1,7 @@
 
 import math
 import pytest
-import pricing_engine
+from quant_engine import pricing as pricing_engine
 
 # Shared parameters
 s, tau, r, sigma = 100.0, 1.0, 0.05, 0.2

@@ -9,12 +9,12 @@ from typing import Optional, List
 import numpy as np
 
 from .portfolio_engine import compute_portfolio_moments, compute_performance_metrics
-from .risk.var_engine import compute_var_all_methods
-from .optimizer.mvo import efficient_frontier, gmv_portfolio, tangency_portfolio, optimize_mvo
-from .optimizer.black_litterman import blm_optimize
-from .optimizer.risk_parity import risk_parity_erc, risk_parity_rrp
-from .optimizer.hrp import hrp_weights
-from .optimizer.kelly import kelly_single, kelly_growth_curve, kelly_multi_asset
+from quant_engine.risk.var import compute_var_all_methods
+from quant_engine.optimizer.mvo import efficient_frontier, gmv_portfolio, tangency_portfolio, optimize_mvo
+from quant_engine.optimizer.black_litterman import blm_optimize
+from quant_engine.optimizer.risk_parity import risk_parity_erc, risk_parity_rrp
+from quant_engine.optimizer.hrp import hrp_weights
+from quant_engine.optimizer.kelly import kelly_single, kelly_growth_curve, kelly_multi_asset
 from .blotter.trade_store import get_trade_store
 from .blotter.attribution import performance_attribution
 from .blotter.chart_data import get_chart_bars, list_instruments
@@ -50,11 +50,11 @@ from .factors.fama_macbeth import fama_macbeth
 from .factors.smart_beta import smart_beta_sort, smart_beta_signal_weighted
 from .factors.crowding import crowding_index
 from .higher_moments import compute_coskewness
-from .vol.calibration import ImpliedVolError, heston_calibrate, implied_vol_bs
+from quant_engine.vol.calibration import ImpliedVolError, heston_calibrate, implied_vol_bs
 from .risk.covariance import compute_covariance_health, compute_mst
 
 try:
-    import pricing_engine
+    from quant_engine import pricing as pricing_engine
     HAS_PRICING = True
 except ImportError:
     try:
@@ -689,7 +689,7 @@ def post_heston_calibrate(req: HestonCalibrateRequest):
         res = heston_calibrate(
             req.s, req.r,
             np.array(req.strikes), np.array(req.expiries), np.array(req.market_prices),
-            q=req.q, enforce_feller=req.enforce_feller,
+            q=req.q, enforce_feller=req.enforce_feller, engine=pricing_engine,
         )
         return {
             "model": "heston_calibration",

@@ -1,0 +1,57 @@
+name: Release quant_engine
+
+# Push a tag like v0.2.0 to build the abi3 wheels and attach them to a GitHub
+# release. Consumers (e.g. GraphAlpha) pin the wheel URL of a release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  wheels:
+    name: Wheel (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check the tag matches the package version
+        shell: bash
+        run: |
+          v=$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          test "v$v" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != version $v"; exit 1; }
+      - name: Build
+        run: pip install "maturin>=1.5,<2" && maturin build --release --strip --out dist
+      - name: Acceptance (clean venv, no web framework)
+        shell: bash
+        run: |
+          python -m venv /tmp/acc && /tmp/acc/bin/pip install dist/*.whl
+          cd /tmp && /tmp/acc/bin/python -c "
+          import importlib.util as u; assert u.find_spec('fastapi') is None
+          from quant_engine.risk.var import compute_var_all_methods
+          from quant_engine import pricing
+          assert abs(pricing.price_call(100,100,1,0.05,0.2)-10.450583572185565)<1e-9"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}
+          path: dist/*.whl
+
+  release:
+    needs: wheels
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release with the wheels attached
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.whl --repo "$GITHUB_REPOSITORY" --title "quant_engine $GITHUB_REF_NAME" --generate-notes

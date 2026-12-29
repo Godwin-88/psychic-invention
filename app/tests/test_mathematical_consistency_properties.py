@@ -21,7 +21,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Try to import the Rust pricing engine, fall back to mock if not available
 try:
-    import pricing_engine
+    from quant_engine import pricing as pricing_engine
     USING_MOCK = False
 except ImportError:
     import pricing_engine_mock as pricing_engine

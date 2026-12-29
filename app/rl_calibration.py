@@ -1,7 +1,7 @@
 import gym
 import numpy as np
 from gym import spaces
-import pricing_engine
+from quant_engine import pricing as pricing_engine
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
 

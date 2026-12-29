@@ -17,7 +17,7 @@ import structlog
 
 # Import pricing engine components for testing
 try:
-    import pricing_engine
+    from quant_engine import pricing as pricing_engine
     PRICING_ENGINE_AVAILABLE = True
 except ImportError:
     pricing_engine = None

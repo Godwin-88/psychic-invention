@@ -25,7 +25,7 @@ import gc
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 try:
-    import pricing_engine
+    from quant_engine import pricing as pricing_engine
     PRICING_ENGINE_AVAILABLE = True
 except ImportError:
     import pricing_engine_mock as pricing_engine

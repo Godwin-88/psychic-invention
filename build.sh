@@ -14,10 +14,10 @@ echo "==> Installing Python dependencies"
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt "maturin>=1.5,<2"
 
-echo "==> Building and installing the pricing_engine wheel"
+echo "==> Building and installing the quant_engine wheel"
 rm -rf dist/wheels
 maturin build --release --strip --out dist/wheels
 python -m pip install --force-reinstall dist/wheels/*.whl
 
-python -c "import pricing_engine; print('pricing_engine OK:', pricing_engine.price_call(100, 100, 1.0, 0.05, 0.2))"
+python -c "from quant_engine import pricing; print('quant_engine OK:', pricing.price_call(100, 100, 1.0, 0.05, 0.2))"
 echo "==> Build complete"
