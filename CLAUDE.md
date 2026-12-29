@@ -203,6 +203,7 @@ L3  Redis long-TTL      (1 hr,  OHLCV history, news)
 | `app/factors/fama_macbeth.py` | Fama-MacBeth two-stage regression |
 | `app/factors/smart_beta.py` | Quintile & signal-weighted smart beta |
 | `app/factors/crowding.py` | Factor crowding / herding index |
+| `app/tests/test_theory_reading_list.py` | Engine vs textbook results (Hull, Baxter & Rennie, Gatheral, Taleb, Chan); see the Quant Engineering Standard |
 | `python/quant_engine/vol/calibration.py` | Heston calibration (vega-weighted least squares) & implied vol (Brent) |
 | `app/higher_moments.py` | Coskewness matrix |
 | `app/deriv_api_client.py` | Deriv API WebSocket client + L1/L2 cache |
@@ -289,3 +290,65 @@ VITE_ENABLE_DEMO=true
 - **TypeScript**: strict mode, functional components, custom hooks for API calls.
 - **API responses**: always JSON with a `model` field identifying the pricing model used.
 - **Error handling**: raise `HTTPException` with descriptive `detail` strings; never swallow exceptions silently.
+
+---
+
+## Quant Engineering Standard (mandatory)
+
+This is a pricing and risk engine that real orders depend on. Every change to a model,
+a risk check, sizing or anything that turns numbers into orders meets this bar. "The tests
+pass" is not the bar; "the engine agrees with the theory" is.
+
+### 1. Cite the theory
+- State the result being implemented and where it comes from (book, chapter, paper) in the
+  doc comment: e.g. "Merton (1973): price(S, q) = price(S·e^(−qT), 0)", "Hull ch. 21".
+- State conventions explicitly: units of every Greek (vega/rho per 1 vol-point, theta per
+  calendar day), day count, compounding, sign conventions, $-delta vs share delta,
+  contract multiplier.
+- Reference reading list (the canon this repo is checked against): Baxter & Rennie
+  *Financial Calculus*; Hull *Options, Futures and Other Derivatives*; Gatheral
+  *The Volatility Surface*; Taleb *Dynamic Hedging* and *Statistical Consequences of Fat
+  Tails*; Sinclair *Volatility Trading*; Chan *Quantitative Trading*.
+
+### 2. Test against known results, not snapshots
+Every model change ships tests from these families (see
+`app/tests/test_theory_reading_list.py` for the pattern):
+- **Closed-form benchmarks**: published worked examples (Hull's examples to the printed
+  precision).
+- **Identities to machine precision**: put-call parity with dividends, Δc − Δp = e^(−qT),
+  the BS PDE Θ + (r−q)SΔ + ½σ²S²Γ = rV, vega = Γ·S²·σ·T.
+- **No-arbitrage bounds**: price bounds, monotone and convex in strike (butterflies ≥ 0),
+  Breeden-Litzenberger density integrates to 1, calendar monotonicity.
+- **Limiting cases**: σ → 0, deep ITM/OTM, T → 0, Heston ξ → 0 equals BS, American call
+  with q = 0 equals European.
+- **Cross-method agreement**: analytic vs finite differences vs FFT vs Monte Carlo
+  (MC within k standard errors, with k and the false-alarm rate stated).
+- **Risk models**: VaR homogeneity and sign symmetry, perfect hedge → 0, subadditivity
+  where it should hold; fat-tailed data must show historical VaR > Gaussian and ES ≥ VaR.
+- Tolerances are justified in the test (O(h²) FD error, tree convergence, MC error), never
+  loosened to make a test pass without explaining why.
+
+### 3. Numerics
+- No catastrophic cancellation: rewrite differences of near-equal quantities
+  analytically (e.g. Heston: (b − d)/ξ² = −(iu + u²)/(b + d), complex log1p).
+- No unbounded loops: every iterative or adaptive routine has an iteration or evaluation
+  budget and reports non-convergence instead of hanging.
+- Validate inputs at the boundary (finite, positive where required, confidence in (0,1));
+  a pricer returns an error, never NaN silently.
+- Quantile indices: guard floating error (⌈(1−c)·n − ε⌉).
+
+### 4. Risk decisions fail closed and are replayable
+- Missing, stale or crossed market data, missing history, an unavailable control store,
+  or a failed audit write → reject, with the reason.
+- Decisions are pure functions of a recorded request (no wall clock or I/O inside); the
+  request is stored and replay must give an identical decision.
+- Charge the risk the model can miss: VaR is the larger of parametric and delta-gamma
+  historical simulation, so fat tails and short convexity are both charged.
+- Sizing: no information → no bet (Kelly fraction continuous at zero); fractional
+  Kelly by default because p is estimated.
+
+### 5. Process
+- Rust holds every number and every risk decision; Python orchestrates and does I/O.
+- A model change without a theory test is incomplete. A bug found by a theory test gets a
+  regression test named after the failure.
+- Never weaken a check, skip a test, or widen a limit to get green.
