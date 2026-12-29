@@ -51,8 +51,8 @@ def post_my_metric(req: MyRequest):
 
 Add the computation to the appropriate module under `app/`:
 - Portfolio metrics → `app/portfolio_engine.py`
-- Risk metrics → `app/risk/var_engine.py`
-- Optimizers → `app/optimizer/`
+- Risk metrics → `python/quant_engine/risk/var.py`
+- Optimizers → `python/quant_engine/optimizer/`
 - Scenario analysis → `app/scenarios/`
 - Factor models → `app/factors/`
 

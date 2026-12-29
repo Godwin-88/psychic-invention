@@ -68,7 +68,7 @@ jobs:
       - name: Reference engine parity (no Rust)
         # The pure-Python engine must agree with Rust; run its tests with Rust hidden.
         run: |
-          pip uninstall -y pricing_engine
+          pip uninstall -y quant_engine
           python -c "import pricing_engine_mock as m; assert abs(m.price_call(100,100,1,0.05,0.2)-10.450583572185565)<1e-9"
           pytest app/tests/test_position_engine.py app/tests/test_security.py -q
       - uses: actions/upload-artifact@v4

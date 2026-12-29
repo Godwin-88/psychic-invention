@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from scipy.stats import norm
 
-from app.risk.var_engine import (
+from quant_engine.risk.var import (
     compute_var_all_methods,
     var_historical,
     var_monte_carlo,
@@ -72,7 +72,7 @@ def test_var_increases_with_confidence(normal_returns):
 # ── Kelly ─────────────────────────────────────────────────────────────────────
 
 cvxpy = pytest.importorskip("cvxpy")
-from app.optimizer.kelly import kelly_multi_asset  # noqa: E402
+from quant_engine.optimizer.kelly import kelly_multi_asset  # noqa: E402
 
 
 def test_kelly_multi_asset_solves_and_respects_constraints():
@@ -112,7 +112,7 @@ def test_kelly_allows_shorts_when_not_long_only():
 
 # ── Heston (Rust engine) ──────────────────────────────────────────────────────
 
-pricing_engine = pytest.importorskip("pricing_engine")
+pricing_engine = pytest.importorskip("quant_engine.pricing", exc_type=ImportError)
 
 
 def test_heston_reference_value():
@@ -213,7 +213,7 @@ def test_reference_engine_matches_rust():
 
 # ── Implied vol, Heston calibration, VaR horizon ─────────────────────────────
 
-from app.vol.calibration import ImpliedVolError, heston_calibrate, implied_vol_bs  # noqa: E402
+from quant_engine.vol.calibration import ImpliedVolError, heston_calibrate, implied_vol_bs  # noqa: E402
 
 
 @pytest.mark.parametrize("k", [50.0, 80.0, 100.0, 130.0, 200.0])

@@ -24,12 +24,12 @@ import numpy as np
 from scipy.optimize import brentq, least_squares
 from scipy.stats import norm
 
-try:
-    import pricing_engine
-except ImportError:  # pragma: no cover - exercised when Rust is not built
-    import pricing_engine_mock as pricing_engine  # type: ignore
 
-HAS_PRICING = True
+def _default_engine():
+    """The compiled Rust engine. No silent fallback: raises ImportError if absent."""
+    from quant_engine import pricing
+
+    return pricing
 
 _SIG_LO, _SIG_HI = 1e-6, 10.0
 
@@ -120,10 +120,10 @@ _STARTS = (
 )
 
 
-def _model_prices(s, r, q, strikes, expiries, x) -> np.ndarray:
+def _model_prices(engine, s, r, q, strikes, expiries, x) -> np.ndarray:
     v0, kappa, theta, xi, rho = (float(v) for v in x)
     return np.asarray(
-        pricing_engine.price_heston_calls_batch(
+        engine.price_heston_calls_batch(
             s, list(map(float, strikes)), list(map(float, expiries)),
             v0, r, kappa, theta, xi, rho, q, False,
         ),
@@ -140,13 +140,20 @@ def heston_calibrate(
     q: float = 0.0,
     enforce_feller: bool = False,
     starts: Sequence[Sequence[float]] = _STARTS,
+    engine=None,
 ) -> HestonCalibResult:
     """Calibrate Heston (v0, κ, θ, ξ, ρ) to European call prices.
+
+    ``engine`` is any object with ``price_heston_calls_batch`` (default: the
+    compiled Rust engine). Pass the reference engine explicitly to calibrate
+    without Rust.
 
     Residuals are (model − market) / vega_BS(market IV), so the fit is close to
     a least-squares fit in implied-volatility space. With enforce_feller=True a
     smooth penalty keeps 2κθ ≥ ξ².
     """
+    if engine is None:
+        engine = _default_engine()
     strikes = np.asarray(strikes, dtype=float)
     expiries = np.asarray(expiries, dtype=float)
     market = np.asarray(market_prices, dtype=float)
@@ -168,7 +175,7 @@ def heston_calibrate(
             pass
 
     def residuals(x):
-        res = (_model_prices(s, r, q, strikes, expiries, x) - market) * weights
+        res = (_model_prices(engine, s, r, q, strikes, expiries, x) - market) * weights
         if enforce_feller:
             _, kappa, theta, xi, _ = x
             res = np.append(res, 100.0 * max(xi * xi - 2 * kappa * theta, 0.0))
@@ -190,7 +197,7 @@ def heston_calibrate(
         raise ValueError("Heston calibration failed from every starting point")
 
     v0, kappa, theta, xi, rho = (float(v) for v in best.x)
-    model = _model_prices(s, r, q, strikes, expiries, best.x)
+    model = _model_prices(engine, s, r, q, strikes, expiries, best.x)
     price_err = model - market
     iv_err = []
     for i in range(n):

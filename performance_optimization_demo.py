@@ -24,7 +24,7 @@ import threading
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 try:
-    import pricing_engine
+    from quant_engine import pricing as pricing_engine
     PRICING_ENGINE_AVAILABLE = True
     print("✓ Optimized pricing engine library loaded successfully")
 except ImportError:

@@ -53,7 +53,12 @@ maturin develop               # dev build (fast, unoptimised)
 maturin develop --release     # release build (production performance)
 maturin build --release       # abi3 wheel (Python >= 3.10) → target/wheels/
 ```
-> If Rust is unavailable the server falls back to `pricing_engine_mock.py` automatically.
+> The wheel is the `quant_engine` library: the Rust extension (`quant_engine._core`, re-exported as
+> `quant_engine.pricing`) plus the risk / vol / optimizer packages from `python/quant_engine/`.
+> `app/` imports from it. In a source checkout without a build, `app` adds `python/` to the path and
+> the server falls back to `pricing_engine_mock.py`; `quant_engine.pricing` itself never falls back.
+> Release: push a tag `vX.Y.Z` matching `pyproject.toml`'s version → `.github/workflows/release.yml`
+> attaches the wheels to a GitHub release.
 
 ### Run Backend API
 ```bash
@@ -180,12 +185,13 @@ L3  Redis long-TTL      (1 hr,  OHLCV history, news)
 | `app/main.py` | FastAPI app, CORS, middleware, all pricing endpoints |
 | `app/transact_routes.py` | Transact-tab routes: portfolio, risk, optimizer, blotter, scenarios, factors |
 | `app/portfolio_engine.py` | Portfolio moments & performance metrics (Sharpe, Sortino, M2…) |
-| `app/risk/var_engine.py` | VaR / ES: historical, parametric, Monte Carlo |
-| `app/optimizer/mvo.py` | Mean-Variance Optimization via cvxpy |
-| `app/optimizer/black_litterman.py` | Black-Litterman model |
-| `app/optimizer/hrp.py` | Hierarchical Risk Parity |
-| `app/optimizer/risk_parity.py` | ERC / Relaxed Risk Parity |
-| `app/optimizer/kelly.py` | Kelly criterion (single & multi-asset) |
+| `python/quant_engine/` | **The library** (wheel `quant_engine`): `pricing` (Rust `_core`), `risk`, `vol`, `optimizer`; no web-framework dependency |
+| `python/quant_engine/risk/var.py` | VaR / ES: historical, parametric, Monte Carlo |
+| `python/quant_engine/optimizer/mvo.py` | Mean-Variance Optimization via cvxpy |
+| `python/quant_engine/optimizer/black_litterman.py` | Black-Litterman model |
+| `python/quant_engine/optimizer/hrp.py` | Hierarchical Risk Parity |
+| `python/quant_engine/optimizer/risk_parity.py` | ERC / Relaxed Risk Parity |
+| `python/quant_engine/optimizer/kelly.py` | Kelly criterion (single & multi-asset) |
 | `app/blotter/trade_store.py` | In-memory trade blotter |
 | `app/blotter/attribution.py` | Performance attribution (alpha, beta, factor, residual) |
 | `app/scenarios/scenario_engine.py` | Custom & historical stress tests (GFC, COVID, Quant Melt) |
@@ -195,7 +201,7 @@ L3  Redis long-TTL      (1 hr,  OHLCV history, news)
 | `app/factors/fama_macbeth.py` | Fama-MacBeth two-stage regression |
 | `app/factors/smart_beta.py` | Quintile & signal-weighted smart beta |
 | `app/factors/crowding.py` | Factor crowding / herding index |
-| `app/vol/calibration.py` | Heston calibration (vega-weighted least squares) & implied vol (Brent) |
+| `python/quant_engine/vol/calibration.py` | Heston calibration (vega-weighted least squares) & implied vol (Brent) |
 | `app/higher_moments.py` | Coskewness matrix |
 | `app/deriv_api_client.py` | Deriv API WebSocket client + L1/L2 cache |
 | `app/market_data_endpoints.py` | Market data FastAPI router |
@@ -250,7 +256,7 @@ VITE_ENABLE_DEMO=true
 
 ## Common Pitfalls
 
-1. **Import error for `pricing_engine`** — Rust library not built. Run `maturin develop` first.
+1. **`cannot import name '_core' from 'quant_engine'`** — Rust extension not built. Run `maturin develop` (or install the wheel) first.
 2. **cvxpy not installed** → MVO/Kelly endpoints return 503. `pip install cvxpy`.
 3. **Port 8000 in use** → Kill existing process: `lsof -ti:8000 | xargs kill -9`.
 4. **CORS errors in browser** — Allowed origins come from `CORS_ORIGINS` (default `localhost:3000`). Add your frontend origin there.

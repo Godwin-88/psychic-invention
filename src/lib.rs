@@ -19,6 +19,7 @@ mod greeks_tests;
 mod greeks_core_tests;
 
 #[pymodule]
+#[pyo3(name = "_core")]
 pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Phase 1 - Black-Scholes (Optimized)
     m.add_function(wrap_pyfunction!(black_scholes::price_call, m)?)?;

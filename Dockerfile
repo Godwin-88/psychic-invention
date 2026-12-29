@@ -37,6 +37,7 @@ RUN pip install --no-cache-dir "maturin>=1.5,<2"
 WORKDIR /build
 COPY Cargo.toml Cargo.lock pyproject.toml README.md ./
 COPY src ./src
+COPY python ./python
 COPY benches ./benches
 RUN maturin build --release --strip --out /wheels
 

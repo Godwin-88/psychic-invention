@@ -45,7 +45,8 @@ pub fn my_model_call(s: f64, k: f64, tau: f64, r: f64, sigma: f64) -> PyResult<f
 mod my_model;  // add at top
 
 #[pymodule]
-fn pricing_engine(_py: Python, m: &PyModule) -> PyResult<()> {
+#[pyo3(name = "_core")]  // built as quant_engine._core, re-exported by quant_engine.pricing
+pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // ... existing functions ...
     m.add_function(wrap_pyfunction!(my_model::my_model_call, m)?)?;
     Ok(())

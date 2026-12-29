@@ -7,7 +7,7 @@ These tests validate Requirements 1.1, 1.2, 1.3, 1.4, and 1.5 from the specifica
 
 import math
 import pytest
-import pricing_engine
+from quant_engine import pricing as pricing_engine
 
 # Test parameters
 s, tau, r, sigma = 100.0, 1.0, 0.05, 0.2

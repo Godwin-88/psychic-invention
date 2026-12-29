@@ -49,3 +49,7 @@ wheels/
 
 # Frontend build output (Vercel builds from source)
 frontend/dist/
+
+# maturin develop builds the extension into the package source
+python/quant_engine/_core*.so
+python/quant_engine/_core*.pyd

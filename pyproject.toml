@@ -3,9 +3,9 @@ requires = ["maturin>=1.5,<2"]
 build-backend = "maturin"
 
 [project]
-name = "pricing_engine"
+name = "quant_engine"
 version = "0.2.0"
-description = "Derivatives pricing engine (Rust core) with a FastAPI analytics and trading API"
+description = "Derivatives pricing (Rust core), risk and portfolio analytics library"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Proprietary" }
@@ -13,11 +13,16 @@ classifiers = [
     "Programming Language :: Rust",
     "Programming Language :: Python :: Implementation :: CPython",
 ]
-# The wheel contains only the compiled `pricing_engine` extension; the API's
-# own dependencies are in requirements.txt / the [api] extra.
-dependencies = []
+# The wheel is the library: the compiled Rust engine (quant_engine._core) plus
+# the pure-Python risk, vol and optimizer packages. It needs no web framework;
+# the API's own dependencies are in requirements.txt / the [api] extra.
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+]
 
 [project.optional-dependencies]
+optimizer = ["cvxpy>=1.4"]
 api = [
     "fastapi>=0.110",
     "uvicorn[standard]>=0.27",
@@ -43,9 +48,10 @@ api = [
 [tool.maturin]
 # Build the extension with pyo3's extension-module feature (the Cargo default).
 features = ["extension-module"]
-module-name = "pricing_engine"
-# Do not package the application code into the extension wheel.
-include = []
+# Mixed Rust/Python project: python/quant_engine/ is the package and the Rust
+# extension is built into it as quant_engine._core. app/ is not packaged.
+python-source = "python"
+module-name = "quant_engine._core"
 
 [tool.pytest.ini_options]
 testpaths = ["app/tests"]
@@ -66,5 +72,5 @@ profile = "black"
 line_length = 88
 
 [tool.coverage.run]
-source = ["app"]
+source = ["app", "quant_engine"]
 omit = ["app/tests/*"]
