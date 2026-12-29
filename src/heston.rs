@@ -91,15 +91,38 @@ pub(crate) fn cf_heston_impl(
 
     let b = kappa - rho * xi * i * u;
     let d = (b * b + xi2 * (i * u + u * u)).sqrt();
-    let g = (b - d) / (b + d);
+    // b − d is O(ξ²); computing it as a difference and then dividing by ξ²
+    // cancels catastrophically for small vol-of-vol. Use the identity
+    // b² − d² = −ξ²(iu + u²), so (b − d)/ξ² = −(iu + u²)/(b + d) exactly.
+    let b_minus_d_over_xi2 = -(i * u + u * u) / (b + d);
+    let b_minus_d = b_minus_d_over_xi2 * xi2;
+    let g = b_minus_d / (b + d);
     let exp_d_tau = (-d * tau).exp();
 
-    let c = kappa * theta / xi2
-        * ((b - d) * tau - 2.0 * ((one - g * exp_d_tau) / (one - g)).ln());
-    let dd = (b - d) / xi2 * (one - exp_d_tau) / (one - g * exp_d_tau);
+    // ln((1 − g·e^{−dτ}) / (1 − g)) = ln(1 + z), z = g(1 − e^{−dτ})/(1 − g) = O(ξ²):
+    // a complex log1p keeps its relative precision.
+    let z = g * (one - exp_d_tau) / (one - g);
+    let c = kappa * theta * (b_minus_d_over_xi2 * tau - 2.0 * complex_ln_1p(z) / xi2);
+    let dd = b_minus_d_over_xi2 * (one - exp_d_tau) / (one - g * exp_d_tau);
 
     (i * u * (s.ln() + r * tau) + c + dd * v0).exp()
 }
+
+/// ln(1 + z) for complex z, accurate when |z| is tiny.
+fn complex_ln_1p(z: Complex<f64>) -> Complex<f64> {
+    if z.norm() > 1e-4 {
+        return (Complex::new(1.0, 0.0) + z).ln();
+    }
+    // |1+z|² = 1 + 2Re z + |z|²; arg(1+z) = atan2(Im z, 1 + Re z).
+    let re = 0.5 * (2.0 * z.re + z.norm_sqr()).ln_1p();
+    let im = z.im.atan2(1.0 + z.re);
+    Complex::new(re, im)
+}
+
+/// Most integrand evaluations one adaptive panel may use. Refinement stops
+/// there (keeping the current estimate), so a noisy integrand can cost time
+/// but never hang the pricer.
+const PANEL_EVAL_BUDGET: usize = 20_000;
 
 /// Adaptive Simpson quadrature on [a, b].
 fn adaptive_simpson(f: &impl Fn(f64) -> f64, a: f64, b: f64, tol: f64, max_depth: usize) -> f64 {
@@ -114,20 +137,22 @@ fn adaptive_simpson(f: &impl Fn(f64) -> f64, a: f64, b: f64, tol: f64, max_depth
         fb: f64,
         fm: f64,
         depth: usize,
+        evals: &mut usize,
     ) -> f64 {
         let m = 0.5 * (a + b);
         let lm = 0.5 * (a + m);
         let rm = 0.5 * (m + b);
         let flm = f(lm);
         let frm = f(rm);
+        *evals += 2;
         let left = (m - a) / 6.0 * (fa + 4.0 * flm + fm);
         let right = (b - m) / 6.0 * (fm + 4.0 * frm + fb);
         let delta = left + right - whole;
-        if depth == 0 || delta.abs() <= 15.0 * tol {
+        if depth == 0 || delta.abs() <= 15.0 * tol || *evals >= PANEL_EVAL_BUDGET {
             return left + right + delta / 15.0;
         }
-        rec(f, a, m, tol / 2.0, left, fa, fm, flm, depth - 1)
-            + rec(f, m, b, tol / 2.0, right, fm, fb, frm, depth - 1)
+        rec(f, a, m, tol / 2.0, left, fa, fm, flm, depth - 1, evals)
+            + rec(f, m, b, tol / 2.0, right, fm, fb, frm, depth - 1, evals)
     }
 
     let fa = f(a);
@@ -135,7 +160,8 @@ fn adaptive_simpson(f: &impl Fn(f64) -> f64, a: f64, b: f64, tol: f64, max_depth
     let m = 0.5 * (a + b);
     let fm = f(m);
     let whole = (b - a) / 6.0 * (fa + 4.0 * fm + fb);
-    rec(f, a, b, tol, whole, fa, fb, fm, max_depth)
+    let mut evals = 3;
+    rec(f, a, b, tol, whole, fa, fb, fm, max_depth, &mut evals)
 }
 
 /// Integrate over [a, b] by splitting into `panels` sub-intervals, each refined
@@ -333,6 +359,23 @@ pub fn price_heston_put(
     Ok(p.max(0.0))
 }
 
+
+#[cfg(test)]
+mod small_vol_of_vol_tests {
+    use super::*;
+
+    /// ξ → 0 with v0 = θ: constant variance, so Heston must equal Black-Scholes
+    /// (Gatheral ch. 2). Before the cancellation-free CF this hung at ξ = 1e-4.
+    #[test]
+    fn heston_tends_to_black_scholes() {
+        for xi in [1e-3, 1e-4, 1e-6] {
+            let h = price_heston_call_checked(100.0, 100.0, 0.04, 0.03, 2.0, 0.04, xi, 0.0, 1.0, 0.01, false)
+                .unwrap();
+            let bs = crate::black_scholes::price_call(100.0, 100.0, 1.0, 0.03, 0.2, 0.01).unwrap();
+            assert!((h - bs).abs() < 1e-5, "xi {xi}: heston {h} bs {bs}");
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
