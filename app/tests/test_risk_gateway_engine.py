@@ -353,3 +353,10 @@ def test_portfolio_and_incremental_var():
     )
     with pytest.raises(ValueError):
         g.portfolio_var(book, hist, confidence=1.5)
+
+
+def test_size_position_non_finite_inputs_size_to_zero():
+    for bad in (dict(score=float("nan")), dict(nav=float("inf")), dict(price=float("nan"))):
+        args = dict(score=0.5, nav=1e6, price=100.0) | bad
+        r = g.size_position(**args)
+        assert r.quantity == 0 and r.side is None

@@ -25,6 +25,7 @@ Design rules (enforced in Rust):
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple, Union
@@ -391,8 +392,10 @@ def size_position(
     """Fractional-Kelly size for a signal score in [-1, 1].
 
     The score maps linearly from the breakeven win probability 1/(1+b) at 0
-    (no bet) to `max_win_prob` at ±1.
+    (no bet) to `max_win_prob` at ±1. Non-finite inputs size to zero.
     """
+    if not all(math.isfinite(float(x)) for x in (score, nav, price)):
+        return SizeResult(None, 0.0, 0.0, 0.0, "non-finite input")
     req = {
         "score": float(score),
         "nav": float(nav),
