@@ -404,6 +404,41 @@ def size_position(
     )
 
 
+def portfolio_var(
+    exposures: Mapping[str, float],
+    returns: Optional[Mapping[str, Sequence[float]]] = None,
+    fallback_daily_vol: float = 0.03,
+    confidence: float = 0.99,
+) -> float:
+    """1-day delta-normal VaR of $ exposures by underlying (the gateway's model).
+
+    Names with at least 20 daily returns use their sample covariance over the
+    common window; others get `fallback_daily_vol` and zero correlation.
+    """
+    req = {
+        "exposures": {k: float(v) for k, v in exposures.items()},
+        "returns": {k: [float(x) for x in v] for k, v in (returns or {}).items()},
+        "fallback_daily_vol": fallback_daily_vol,
+        "confidence": confidence,
+    }
+    return float(_core.risk_portfolio_var_json(json.dumps(req)))
+
+
+def incremental_var(
+    exposures: Mapping[str, float],
+    trade: Mapping[str, float],
+    returns: Optional[Mapping[str, Sequence[float]]] = None,
+    fallback_daily_vol: float = 0.03,
+    confidence: float = 0.99,
+) -> float:
+    """VaR(book + trade) − VaR(book): negative when the trade diversifies."""
+    post = dict(exposures)
+    for k, v in trade.items():
+        post[k] = post.get(k, 0.0) + v
+    pre_v = portfolio_var(exposures, returns, fallback_daily_vol, confidence)
+    return portfolio_var(post, returns, fallback_daily_vol, confidence) - pre_v
+
+
 def reconcile(
     ledger: Mapping[str, float],
     broker: Mapping[str, float],
@@ -437,6 +472,8 @@ __all__ = [
     "equity",
     "evaluate",
     "evaluate_request",
+    "incremental_var",
+    "portfolio_var",
     "option",
     "reconcile",
     "size_position",

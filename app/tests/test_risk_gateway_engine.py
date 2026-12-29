@@ -336,3 +336,20 @@ def test_reconcile():
         ("SPY", "quantity_mismatch"),
         ("TSLA", "missing_in_ledger"),
     }
+
+
+def test_portfolio_and_incremental_var():
+    rng = np.random.default_rng(3)
+    a = rng.normal(0, 0.01, 200)
+    hist = {"A": list(a), "B": list(-a + rng.normal(0, 0.001, 200))}
+    book = {"A": 1e6}
+    assert g.portfolio_var(book, hist) == pytest.approx(
+        _reference_var(book, hist, 0.03), rel=1e-9
+    )
+    # B is almost a perfect hedge of A: adding it cuts VaR.
+    assert g.incremental_var(book, {"B": 1e6}, hist) < 0
+    assert g.incremental_var(book, {"A": 1e6}, hist) == pytest.approx(
+        g.portfolio_var(book, hist), rel=1e-9
+    )
+    with pytest.raises(ValueError):
+        g.portfolio_var(book, hist, confidence=1.5)

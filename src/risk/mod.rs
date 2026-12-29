@@ -44,6 +44,40 @@ pub fn risk_reconcile_json(request: &str) -> PyResult<String> {
     dump(&recon::reconcile(&req))
 }
 
+#[derive(serde::Deserialize)]
+struct VarRequest {
+    exposures: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
+    returns: std::collections::BTreeMap<String, Vec<f64>>,
+    #[serde(default = "default_fallback_vol")]
+    fallback_daily_vol: f64,
+    #[serde(default = "default_confidence")]
+    confidence: f64,
+}
+
+fn default_fallback_vol() -> f64 {
+    0.03
+}
+
+fn default_confidence() -> f64 {
+    0.99
+}
+
+/// 1-day delta-normal VaR of $ exposures by underlying (the gateway's VaR model).
+#[pyfunction]
+pub fn risk_portfolio_var_json(request: &str) -> PyResult<f64> {
+    let r: VarRequest = parse("VaR request", request)?;
+    if !(r.confidence > 0.0 && r.confidence < 1.0) {
+        return Err(PyValueError::new_err("confidence must be in (0, 1)"));
+    }
+    Ok(stats::delta_normal_var(
+        &r.exposures,
+        &r.returns,
+        r.fallback_daily_vol,
+        r.confidence,
+    ))
+}
+
 /// Inverse standard normal CDF.
 #[pyfunction]
 pub fn norm_ppf(p: f64) -> f64 {
