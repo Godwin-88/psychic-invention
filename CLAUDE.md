@@ -16,7 +16,11 @@ A production-ready, high-performance financial derivatives pricing engine consis
 ## Quick Start
 
 ```bash
-# One-command startup — starts Redis (Docker), backend, frontend
+# One command, everything in Docker (Linux): Redis, Postgres, API, frontend
+./start.sh                      # --with kb (Neo4j KB) | --with debug | --rebuild
+./start.sh status | logs [svc] | stop | reset
+
+# Host-based dev: Redis in Docker, API + frontend on the host
 ./start-local.sh
 
 # Flags
@@ -263,7 +267,7 @@ VITE_ENABLE_DEMO=true
 
 1. **`cannot import name '_core' from 'quant_engine'`** — Rust extension not built. Run `maturin develop` (or install the wheel) first.
 2. **cvxpy not installed** → MVO/Kelly endpoints return 503. `pip install cvxpy`.
-3. **Port 8000 in use** → Kill existing process: `lsof -ti:8000 | xargs kill -9`.
+3. **Port 8000 in use** → `./start.sh` picks the next free port and saves it to `.env`; for host dev kill the process: `lsof -ti:8000 | xargs kill -9`.
 4. **CORS errors in browser** — Allowed origins come from `CORS_ORIGINS` (default `localhost:3000`). Add your frontend origin there.
 5. **Feller condition violated** → Heston endpoints return 400 if `2κθ ≤ σᵥ²`. Adjust parameters.
 6. **Redis connection refused** → Docker not running. Run `docker compose up -d redis` or use `--no-redis` flag.

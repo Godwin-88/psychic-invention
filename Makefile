@@ -38,7 +38,7 @@ YELLOW := \033[1;33m
 CYAN   := \033[0;36m
 RESET  := \033[0m
 
-.PHONY: all install install-py install-fe build build-release \
+.PHONY: all up stop status install install-py install-fe build build-release \
         dev dev-api dev-frontend \
         test test-py test-py-cov test-rust test-fe test-props \
         bench lint lint-py lint-rust lint-fe \
@@ -46,6 +46,18 @@ RESET  := \033[0m
         clean help
 
 # ── Default target ────────────────────────────────────────────────────────────
+.DEFAULT_GOAL := all
+
+# ── Docker stack (start.sh) ──────────────────────────────────────────────────
+up:
+	./start.sh
+
+stop:
+	./start.sh stop
+
+status:
+	./start.sh status
+
 all: build
 
 # =============================================================================

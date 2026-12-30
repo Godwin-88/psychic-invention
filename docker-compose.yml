@@ -1,20 +1,27 @@
 # =============================================================================
-# docker-compose.yml — Derivatives Pricing Engine local infrastructure
+# docker-compose.yml — Derivatives Pricing Engine, full local stack
+#
+#   ./start.sh            builds and starts everything below, waits until healthy
 #
 # Services
 # ────────
-#   redis   Redis 7.2 (cache for live market data: yfinance + OpenBB)
+#   redis      Redis 7.2 — market-data cache (yfinance / OpenBB / Deriv)
+#   postgres   Postgres 16 — blotter and double-entry ledger (DATABASE_URL)
+#   api        FastAPI on the Rust quant_engine (built from ./Dockerfile);
+#              ./app is mounted and uvicorn hot-reloads it. Rust changes need
+#              ./start.sh --rebuild.
+#   frontend   Vite dev server (frontend/Dockerfile.dev); ./frontend mounted
+#   neo4j      agent knowledge base — optional:  ./start.sh --with kb
+#   redis-commander  Redis GUI — optional:       ./start.sh --with debug
 #
-# Usage
-# ─────
-#   docker compose up -d redis        # start Redis only
-#   docker compose down               # stop and remove containers
-#   docker compose logs -f redis      # tail Redis logs
-#   docker compose exec redis redis-cli INFO memory
+# Every port is published on 127.0.0.1 only: in development the API's write
+# and admin endpoints are open when no keys are set (app/security.py).
+# Host ports come from .env (API_PORT, FRONTEND_PORT, REDIS_PORT, POSTGRES_PORT,
+# NEO4J_HTTP_PORT, NEO4J_BOLT_PORT); start.sh picks free ones if the defaults
+# are taken, e.g. by GraphAlpha running alongside.
 #
-# The FastAPI backend and React frontend are started separately via
-# start-local.sh (or Makefile), NOT via docker-compose, so that
-# hot-reload and maturin dev builds work naturally.
+# start-local.sh still works: it starts only `redis` from this file and runs the
+# API and frontend on the host.
 # =============================================================================
 
 services:
@@ -25,7 +32,7 @@ services:
     container_name: pricing-engine-redis
     restart: unless-stopped
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     command: >
       redis-server
         --maxmemory ${REDIS_MAXMEMORY:-256mb}
@@ -34,8 +41,6 @@ services:
         --appendonly no
         --loglevel notice
         --tcp-keepalive 60
-    environment:
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -47,29 +52,129 @@ services:
     networks:
       - pricing-net
 
+  # ── Postgres — blotter / ledger ────────────────────────────────────────────
+  # The API creates its tables on first use (app/accounting/models.py:init_db).
+  postgres:
+    image: postgres:16-alpine
+    container_name: pricing-engine-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pricing_engine
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pricing_engine_kb}
+      POSTGRES_DB: blotter
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pricing_engine -d blotter"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - pricing-net
+
+  # ── API — FastAPI + Rust quant_engine ──────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: pricing-engine-api
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://pricing_engine:${POSTGRES_PASSWORD:-pricing_engine_kb}@postgres:5432/blotter
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-pricing-engine-kb}
+      CORS_ORIGINS: http://localhost:${FRONTEND_PORT:-3000},http://127.0.0.1:${FRONTEND_PORT:-3000}
+      PORT: "8000"
+    # Development: one hot-reloading worker on the mounted source. The image's
+    # default command is the production gunicorn server.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "app"]
+    volumes:
+      - ./app:/app/app:ro
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    networks:
+      - pricing-net
+
+  # ── Frontend — Vite dev server ─────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+    container_name: pricing-engine-frontend
+    restart: unless-stopped
+    environment:
+      # Read by the browser, so it is the host-side API address.
+      VITE_API_URL: http://localhost:${API_PORT:-8000}
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      - api
+    networks:
+      - pricing-net
+
+  # ── Neo4j — agent knowledge base (optional) ────────────────────────────────
+  neo4j:
+    image: neo4j:5-community
+    container_name: pricing-engine-neo4j
+    restart: unless-stopped
+    profiles: ["kb"]
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-pricing-engine-kb}
+      NEO4J_server_memory_heap_initial__size: 512M
+      NEO4J_server_memory_heap_max__size: 1G
+      NEO4J_server_memory_pagecache_size: 256M
+    ports:
+      - "127.0.0.1:${NEO4J_HTTP_PORT:-7475}:7474"
+      - "127.0.0.1:${NEO4J_BOLT_PORT:-7688}:7687"
+    volumes:
+      - neo4j-data:/data
+      - ./knowledge_base/import:/kb-import:ro
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p \"$${NEO4J_AUTH#neo4j/}\" 'RETURN 1' >/dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 60s
+    networks:
+      - pricing-net
+
   # ── Redis Commander — browser-based Redis GUI (optional, dev only) ──────────
   redis-commander:
     image: rediscommander/redis-commander:latest
     container_name: pricing-engine-redis-ui
     restart: unless-stopped
-    profiles:
-      - debug            # only starts with: docker compose --profile debug up
+    profiles: ["debug"]
     environment:
       - REDIS_HOSTS=local:redis:6379
     ports:
-      - "8081:8081"
+      - "127.0.0.1:${REDIS_UI_PORT:-8081}:8081"
     depends_on:
       redis:
         condition: service_healthy
     networks:
       - pricing-net
 
-# ── Named volumes ─────────────────────────────────────────────────────────────
 volumes:
   redis-data:
-    driver: local
+  postgres-data:
+  neo4j-data:
 
-# ── Networks ──────────────────────────────────────────────────────────────────
 networks:
   pricing-net:
     driver: bridge

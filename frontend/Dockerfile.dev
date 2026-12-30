@@ -1,0 +1,9 @@
+# Development image for the Vite dev server (docker-compose.yml `frontend`).
+# The source is mounted at /app; node_modules lives in the image (an anonymous
+# volume keeps the host's node_modules, if any, out of the container).
+FROM node:20-alpine
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+EXPOSE 3000
+CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "3000", "--strictPort"]
