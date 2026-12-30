@@ -12,6 +12,8 @@ pub enum AssetClass {
     Equity,
     Option,
     Crypto,
+    /// A binary event contract: pays 1 per contract if the outcome happens, else 0.
+    Event,
 }
 
 impl AssetClass {
@@ -20,6 +22,7 @@ impl AssetClass {
             AssetClass::Equity => "equity",
             AssetClass::Option => "option",
             AssetClass::Crypto => "crypto",
+            AssetClass::Event => "event",
         }
     }
 }
@@ -238,7 +241,12 @@ impl Default for RiskLimits {
             max_abs_vega: 20_000.0,
             max_abs_dollar_gamma: 50_000.0,
             allow_short: true,
-            allowed_asset_classes: vec![AssetClass::Equity, AssetClass::Option, AssetClass::Crypto],
+            allowed_asset_classes: vec![
+                AssetClass::Equity,
+                AssetClass::Option,
+                AssetClass::Crypto,
+                AssetClass::Event,
+            ],
             restricted_symbols: vec![],
             risk_free_rate: 0.04,
             default_option_iv: 0.30,
@@ -264,11 +272,17 @@ pub struct RiskDecision {
     pub order_notional: Option<f64>,
     pub risk_reducing: bool,
     pub checks: Vec<CheckResult>,
+    /// Reference price of each leg of a package, in leg order; empty for one order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leg_reference_prices: Vec<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvaluateRequest {
     pub order: OrderProposal,
+    /// Further legs sent with `order` as one package (a spread); see `gateway::evaluate`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legs: Vec<OrderProposal>,
     pub portfolio: PortfolioSnapshot,
     pub quotes: BTreeMap<String, Quote>,
     #[serde(default)]

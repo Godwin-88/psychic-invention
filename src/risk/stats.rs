@@ -287,3 +287,28 @@ mod tests {
         assert!((v - norm_ppf(0.99) * 0.02 * 1e6 * 2f64.sqrt()).abs() < 1e-6);
     }
 }
+
+/// Split ratios checked by `probable_split`: forward k-for-1 and reverse 1-for-k.
+pub const SPLIT_RATIOS: [f64; 9] = [1.5, 2.0, 3.0, 4.0, 5.0, 8.0, 10.0, 20.0, 50.0];
+
+/// First daily simple return that looks like an unadjusted split or reverse split:
+/// |r| ≥ 30% and the gross return 1 + r within 1% (relative) of 1/k or k for a
+/// ratio k in `SPLIT_RATIOS`; a non-finite return or one ≤ −100% is flagged too.
+/// Returns (index, r). A genuine move of exactly that size is possible, so a hit
+/// means "check the corporate-action feed", and the gateway lets risk-reducing
+/// orders through.
+pub fn probable_split(returns: &[f64]) -> Option<(usize, f64)> {
+    returns.iter().enumerate().find_map(|(i, &r)| {
+        if !r.is_finite() || r <= -1.0 {
+            return Some((i, r));
+        }
+        if r.abs() < 0.30 {
+            return None;
+        }
+        let g = 1.0 + r;
+        SPLIT_RATIOS
+            .iter()
+            .any(|&k| ((g * k) - 1.0).abs() <= 0.01 || ((g / k) - 1.0).abs() <= 0.01)
+            .then_some((i, r))
+    })
+}

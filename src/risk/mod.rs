@@ -4,6 +4,8 @@
 //! (`risk_evaluate_json`, `risk_size_json`, `risk_reconcile_json`), so a
 //! request can be stored and replayed to reproduce a decision exactly.
 
+pub mod breakers;
+pub mod costs;
 pub mod gateway;
 pub mod recon;
 pub mod sizing;
@@ -35,6 +37,36 @@ pub fn risk_evaluate_json(py: Python<'_>, request: &str) -> PyResult<String> {
 pub fn risk_size_json(request: &str) -> PyResult<String> {
     let req: sizing::SizeRequest = parse("sizing request", request)?;
     dump(&sizing::size(&req))
+}
+
+/// Transaction cost of one trade (half-spread, square-root impact, fees, borrow).
+#[pyfunction]
+pub fn risk_cost_json(request: &str) -> PyResult<String> {
+    let req: costs::CostRequest = parse("cost request", request)?;
+    let c = costs::estimate(&req).map_err(PyValueError::new_err)?;
+    dump(&c)
+}
+
+/// Whether the drawdown / daily-loss state should latch the kill switch.
+#[pyfunction]
+pub fn risk_portfolio_breaker_json(request: &str) -> PyResult<String> {
+    let req: breakers::PortfolioBreakerRequest = parse("portfolio breaker request", request)?;
+    dump(&breakers::portfolio(&req))
+}
+
+/// Whether a strategy's realised returns are significantly below its edge.
+#[pyfunction]
+pub fn risk_strategy_breaker_json(request: &str) -> PyResult<String> {
+    let req: breakers::StrategyBreakerRequest = parse("strategy breaker request", request)?;
+    dump(&breakers::strategy(&req))
+}
+
+/// First return that looks like an unadjusted split or a bad print, as
+/// (index, return), or None (`stats::probable_split`). Takes the list
+/// directly so NaN and infinities reach the check (JSON cannot carry them).
+#[pyfunction]
+pub fn risk_probable_split(returns: Vec<f64>) -> Option<(usize, f64)> {
+    stats::probable_split(&returns)
 }
 
 /// Ledger-vs-broker position reconciliation. JSON in, JSON out.
@@ -95,7 +127,12 @@ pub fn risk_historical_var_json(request: &str) -> PyResult<Option<(f64, f64)>> {
     if !(r.confidence > 0.0 && r.confidence < 1.0) {
         return Err(PyValueError::new_err("confidence must be in (0, 1)"));
     }
-    Ok(stats::historical_var_es(&r.delta, &r.gamma, &r.returns, r.confidence))
+    Ok(stats::historical_var_es(
+        &r.delta,
+        &r.gamma,
+        &r.returns,
+        r.confidence,
+    ))
 }
 
 /// Inverse standard normal CDF.

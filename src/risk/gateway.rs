@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use super::stats::{delta_normal_var, historical_var_es};
+use super::stats::{delta_normal_var, historical_var_es, probable_split};
 use super::types::*;
 use crate::greeks::GreeksCalculator;
 
@@ -144,6 +144,7 @@ fn decision(
     reference_price: Option<f64>,
     order_notional: Option<f64>,
     risk_reducing: bool,
+    leg_reference_prices: Vec<f64>,
 ) -> RiskDecision {
     let checks = checks.0;
     let approved = checks.iter().all(|c| c.passed);
@@ -163,6 +164,7 @@ fn decision(
         order_notional,
         risk_reducing,
         checks,
+        leg_reference_prices,
     }
 }
 
@@ -170,10 +172,26 @@ fn sector_of(inst: &Instrument) -> Option<&str> {
     inst.sector.as_deref().filter(|s| !s.is_empty())
 }
 
-/// Run every pre-trade check on one order.
+/// Evaluate an order, or a package of legs sent as one order (a spread), against
+/// every pre-trade check.
+///
+/// A package is charged as one book change: every leg is applied before the
+/// exposure, Greek, VaR and breaker checks, so a vertical is charged as a
+/// spread, not as a naked short plus a long. Per-leg checks (validity, market
+/// data, freshness, crossed or wide quotes, collar, short rules, position
+/// size) carry the leg's symbol in their name (`quote_fresh:SPY…`); a
+/// single-leg request has the plain names. The order notional of a package is
+/// the gross premium Σ|qᵢ|·pxᵢ·mᵢ (conservative: a spread's net debit is less).
+/// It is risk-reducing only if every leg reduces its position.
+///
+/// Event (binary) contracts pay 1 per contract or nothing. Their price must be
+/// in (0, 1); they are charged at their worst-case loss (p·q for a long,
+/// (1 − p)·|q| for a short) in the VaR budget and in concentration, because
+/// a 1-day volatility model cannot see a jump to 0 or 1 at resolution.
 pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     let EvaluateRequest {
         order,
+        legs,
         portfolio,
         quotes,
         limits,
@@ -181,9 +199,16 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     } = req;
     let now = *now;
     let mut c = Checks(Vec::new());
-    let inst = &order.instrument;
-    let sym = inst.symbol.as_str();
     let today = today_days(portfolio, now);
+    let package: Vec<&OrderProposal> = std::iter::once(order).chain(legs.iter()).collect();
+    let multi = package.len() > 1;
+    let tag = |name: &str, o: &OrderProposal| {
+        if multi {
+            format!("{name}:{}", o.instrument.symbol)
+        } else {
+            name.to_string()
+        }
+    };
 
     // 1. Kill switch: blocks everything.
     c.add(
@@ -203,117 +228,168 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         None,
         None,
     );
-
-    // 2. Static order validity.
-    let mut valid = positive(order.quantity);
-    if order.order_type == OrderType::Limit {
-        valid = valid && order.limit_price.map(positive).unwrap_or(false);
-    }
-    if inst.asset_class == AssetClass::Option && inst.option.is_none() {
-        valid = false;
-    }
-    c.add(
-        "order_valid",
-        valid,
-        if valid {
-            "ok".into()
-        } else {
-            "quantity must be > 0, limit orders need a positive limit price, options need an option spec".into()
-        },
-        None,
-        None,
-    );
-    let class_ok = limits.allowed_asset_classes.contains(&inst.asset_class);
-    c.add(
-        "asset_class_allowed",
-        class_ok,
-        format!(
-            "{} {}",
-            inst.asset_class.as_str(),
-            if class_ok { "allowed" } else { "not allowed" }
-        ),
-        None,
-        None,
-    );
-    let restricted = limits
-        .restricted_symbols
-        .iter()
-        .any(|r| r.eq_ignore_ascii_case(sym) || r.eq_ignore_ascii_case(inst.underlying()));
-    c.add(
-        "restricted_list",
-        !restricted,
-        if restricted {
-            "restricted symbol"
-        } else {
-            "ok"
-        }
-        .into(),
-        None,
-        None,
-    );
-
-    // 3. Market data present, fresh and sane.
-    let q = quotes.get(sym);
-    let exp = instrument_exposure(inst, quotes, limits, today);
-    let (q, exp) = match (q, exp) {
-        (Some(q), Some(e)) if q.ts.is_finite() => (q, e),
-        _ => {
-            let extra = if inst.option.is_some() {
-                format!(" / {}", inst.underlying())
+    if multi {
+        let mut seen: Vec<&str> = package
+            .iter()
+            .map(|o| o.instrument.symbol.as_str())
+            .collect();
+        seen.sort_unstable();
+        seen.dedup();
+        let distinct = seen.len() == package.len();
+        c.add(
+            "package_valid",
+            distinct,
+            if distinct {
+                format!("{} legs", package.len())
             } else {
-                String::new()
-            };
-            c.add(
-                "market_data",
-                false,
-                format!("no usable quote for {sym}{extra}"),
-                None,
-                None,
-            );
-            return decision(c, None, None, false);
-        }
-    };
-    let age = now - q.ts;
-    c.add(
-        "quote_fresh",
-        age <= limits.max_quote_age_seconds && age > -5.0,
-        format!("quote age {age:.0}s"),
-        Some(age),
-        Some(limits.max_quote_age_seconds),
-    );
-    let mid = q.mid();
-    let spread_bps = q.spread() / mid * 1e4;
-    c.add(
-        "spread",
-        spread_bps <= limits.max_spread_bps,
-        format!("spread {spread_bps:.0} bps"),
-        Some(spread_bps),
-        Some(limits.max_spread_bps),
-    );
-
-    // Conservative execution price: buys at the ask, sells at the bid.
-    let side_px = match order.side {
-        Side::Buy => q.ask,
-        Side::Sell => q.bid,
-    };
-    let mut reference = if positive(side_px) { side_px } else { mid };
-    if let (OrderType::Limit, Some(lp)) = (order.order_type, order.limit_price) {
-        if positive(lp) {
-            let collar = bps(lp, mid);
-            c.add(
-                "price_collar",
-                collar <= limits.price_collar_bps,
-                format!("limit {lp:.4} is {collar:.0} bps from mid {mid:.4}"),
-                Some(collar),
-                Some(limits.price_collar_bps),
-            );
-            reference = match order.side {
-                Side::Buy => reference.min(lp),
-                Side::Sell => reference.max(lp),
-            };
-        }
+                "a package must not repeat a symbol".into()
+            },
+            None,
+            None,
+        );
     }
-    let notional = order.quantity.abs() * reference * inst.multiplier();
+
+    // 2–3. Per leg: static validity, then market data present, fresh, sane.
+    let mut exps: Vec<Exposure> = Vec::with_capacity(package.len());
+    let mut leg_refs: Vec<f64> = Vec::with_capacity(package.len());
+    let mut notional = 0.0;
+    for o in &package {
+        let inst = &o.instrument;
+        let sym = inst.symbol.as_str();
+        let mut valid = positive(o.quantity);
+        if o.order_type == OrderType::Limit {
+            valid = valid && o.limit_price.map(positive).unwrap_or(false);
+        }
+        if inst.asset_class == AssetClass::Option && inst.option.is_none() {
+            valid = false;
+        }
+        c.add(
+            &tag("order_valid", o),
+            valid,
+            if valid {
+                "ok".into()
+            } else {
+                "quantity must be > 0, limit orders need a positive limit price, options need an option spec".into()
+            },
+            None,
+            None,
+        );
+        let class_ok = limits.allowed_asset_classes.contains(&inst.asset_class);
+        c.add(
+            &tag("asset_class_allowed", o),
+            class_ok,
+            format!(
+                "{} {}",
+                inst.asset_class.as_str(),
+                if class_ok { "allowed" } else { "not allowed" }
+            ),
+            None,
+            None,
+        );
+        let restricted = limits
+            .restricted_symbols
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(sym) || r.eq_ignore_ascii_case(inst.underlying()));
+        c.add(
+            &tag("restricted_list", o),
+            !restricted,
+            if restricted {
+                "restricted symbol"
+            } else {
+                "ok"
+            }
+            .into(),
+            None,
+            None,
+        );
+
+        let q = quotes.get(sym);
+        let exp = instrument_exposure(inst, quotes, limits, today);
+        let (q, exp) = match (q, exp) {
+            (Some(q), Some(e)) if q.ts.is_finite() => (q, e),
+            _ => {
+                let extra = if inst.option.is_some() {
+                    format!(" / {}", inst.underlying())
+                } else {
+                    String::new()
+                };
+                c.add(
+                    &tag("market_data", o),
+                    false,
+                    format!("no usable quote for {sym}{extra}"),
+                    None,
+                    None,
+                );
+                return decision(c, None, None, false, Vec::new());
+            }
+        };
+        // A crossed market (bid > ask) is bad data, not a zero spread.
+        let crossed = q.bid > 0.0 && q.ask > 0.0 && q.bid > q.ask;
+        c.add(
+            &tag("quote_crossed", o),
+            !crossed,
+            if crossed {
+                format!("crossed quote: bid {:.4} > ask {:.4}", q.bid, q.ask)
+            } else {
+                "ok".into()
+            },
+            None,
+            None,
+        );
+        let age = now - q.ts;
+        c.add(
+            &tag("quote_fresh", o),
+            age <= limits.max_quote_age_seconds && age > -5.0,
+            format!("quote age {age:.0}s"),
+            Some(age),
+            Some(limits.max_quote_age_seconds),
+        );
+        let mid = q.mid();
+        let spread_bps = q.spread() / mid * 1e4;
+        c.add(
+            &tag("spread", o),
+            spread_bps <= limits.max_spread_bps,
+            format!("spread {spread_bps:.0} bps"),
+            Some(spread_bps),
+            Some(limits.max_spread_bps),
+        );
+        if inst.asset_class == AssetClass::Event {
+            let ok = mid > 0.0 && mid < 1.0;
+            c.add(
+                &tag("event_price", o),
+                ok,
+                format!("event contract price {mid:.4} (must be in (0, 1))"),
+                Some(mid),
+                Some(1.0),
+            );
+        }
+
+        // Conservative execution price: buys at the ask, sells at the bid.
+        let side_px = match o.side {
+            Side::Buy => q.ask,
+            Side::Sell => q.bid,
+        };
+        let mut reference = if positive(side_px) { side_px } else { mid };
+        if let (OrderType::Limit, Some(lp)) = (o.order_type, o.limit_price) {
+            if positive(lp) {
+                let collar = bps(lp, mid);
+                c.add(
+                    &tag("price_collar", o),
+                    collar <= limits.price_collar_bps,
+                    format!("limit {lp:.4} is {collar:.0} bps from mid {mid:.4}"),
+                    Some(collar),
+                    Some(limits.price_collar_bps),
+                );
+                reference = match o.side {
+                    Side::Buy => reference.min(lp),
+                    Side::Sell => reference.max(lp),
+                };
+            }
+        }
+        notional += o.quantity.abs() * reference * inst.multiplier();
+        exps.push(exp);
+        leg_refs.push(reference);
+    }
     c.add(
         "order_notional",
         notional <= limits.max_order_notional,
@@ -322,7 +398,7 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         Some(limits.max_order_notional),
     );
 
-    // 4. Rate limit over the trailing minute.
+    // 4. Rate limit over the trailing minute (a package is one order).
     let window = portfolio
         .recent_order_times
         .iter()
@@ -337,33 +413,49 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     );
 
     // 5. Position and portfolio effects, pre vs post trade.
-    let mut pre_qty = 0.0;
-    for h in &portfolio.holdings {
-        if h.instrument.symbol == sym {
-            pre_qty += h.quantity;
-        }
+    let mut risk_reducing = true;
+    let mut post_qtys = Vec::with_capacity(package.len());
+    for o in &package {
+        let sym = o.instrument.symbol.as_str();
+        let pre: f64 = portfolio
+            .holdings
+            .iter()
+            .filter(|h| h.instrument.symbol == sym)
+            .map(|h| h.quantity)
+            .sum();
+        let post = pre + o.signed_qty();
+        risk_reducing &= post.abs() < pre.abs() && pre * post >= 0.0;
+        post_qtys.push(post);
     }
-    let post_qty = pre_qty + order.signed_qty();
-    let risk_reducing = post_qty.abs() < pre_qty.abs() && pre_qty * post_qty >= 0.0;
-
-    if !limits.allow_short && post_qty < 0.0 && inst.asset_class != AssetClass::Option {
+    for (i, o) in package.iter().enumerate() {
+        let inst = &o.instrument;
+        let post = post_qtys[i];
+        if inst.asset_class == AssetClass::Event && post < 0.0 {
+            c.add(
+                &tag("no_short", o),
+                false,
+                "event contracts cannot be sold short: buy the other outcome".into(),
+                None,
+                None,
+            );
+        } else if !limits.allow_short && post < 0.0 && inst.asset_class != AssetClass::Option {
+            c.add(
+                &tag("no_short", o),
+                false,
+                "short selling disabled".into(),
+                None,
+                None,
+            );
+        }
+        let pos_notional = post.abs() * exps[i].price * inst.multiplier();
         c.add(
-            "no_short",
-            false,
-            "short selling disabled".into(),
-            None,
-            None,
+            &tag("position_notional", o),
+            risk_reducing || pos_notional <= limits.max_position_notional,
+            format!("post-trade {}", money(pos_notional)),
+            Some(pos_notional),
+            Some(limits.max_position_notional),
         );
     }
-
-    let pos_notional = post_qty.abs() * exp.price * inst.multiplier();
-    c.add(
-        "position_notional",
-        risk_reducing || pos_notional <= limits.max_position_notional,
-        format!("post-trade {}", money(pos_notional)),
-        Some(pos_notional),
-        Some(limits.max_position_notional),
-    );
 
     let mut equity = portfolio.equity;
     if !positive(equity) {
@@ -386,7 +478,11 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         e.1 += h.quantity;
         e.2 += h.quantity;
     }
-    book.entry(sym).or_insert((inst, 0.0, 0.0)).2 += order.signed_qty();
+    for o in &package {
+        book.entry(o.instrument.symbol.as_str())
+            .or_insert((&o.instrument, 0.0, 0.0))
+            .2 += o.signed_qty();
+    }
 
     let mut gross = 0.0;
     let mut delta_post: BTreeMap<String, f64> = BTreeMap::new();
@@ -394,13 +490,14 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     let mut gamma_post: BTreeMap<String, f64> = BTreeMap::new();
     let mut gamma_pre: BTreeMap<String, f64> = BTreeMap::new();
     let mut sector_gross: BTreeMap<String, f64> = BTreeMap::new();
+    let mut event_loss: BTreeMap<String, f64> = BTreeMap::new();
+    let (mut event_loss_pre, mut event_loss_post) = (0.0, 0.0);
     let (mut vega, mut gamma) = (0.0, 0.0);
     let mut missing: Vec<&str> = Vec::new();
     for (hsym, (hinst, pre, post)) in &book {
-        let e = if *hsym == sym {
-            Some(exp)
-        } else {
-            instrument_exposure(hinst, quotes, limits, today)
+        let e = match package.iter().position(|o| o.instrument.symbol == *hsym) {
+            Some(i) => Some(exps[i]),
+            None => instrument_exposure(hinst, quotes, limits, today),
         };
         let Some(e) = e else {
             if *post != 0.0 || *pre != 0.0 {
@@ -408,10 +505,24 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
             }
             continue;
         };
-        let g = post.abs() * e.price * hinst.multiplier();
+        let m = hinst.multiplier();
+        let g = post.abs() * e.price * m;
         gross += g;
         if let Some(s) = sector_of(hinst) {
             *sector_gross.entry(s.to_string()).or_default() += g;
+        }
+        if hinst.asset_class == AssetClass::Event {
+            let worst = |q: f64| {
+                if q >= 0.0 {
+                    q * e.price * m
+                } else {
+                    -q * (1.0 - e.price) * m
+                }
+            };
+            event_loss_pre += worst(*pre);
+            event_loss_post += worst(*post);
+            event_loss.insert(hsym.to_string(), worst(*post));
+            continue;
         }
         let und = hinst.underlying().to_string();
         *delta_post.entry(und.clone()).or_default() += post * e.dollar_delta;
@@ -439,24 +550,58 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         Some(gross_pct),
         Some(limits.max_gross_exposure_pct),
     );
-    let und = inst.underlying();
-    let conc = delta_post.get(und).copied().unwrap_or(0.0).abs() / equity;
-    c.add(
-        "concentration",
-        risk_reducing || conc <= limits.max_concentration_pct,
-        format!("{und} exposure {:.1}% of equity", conc * 100.0),
-        Some(conc),
-        Some(limits.max_concentration_pct),
-    );
-    if let (Some(cap), Some(sector)) = (limits.max_sector_pct, sector_of(inst)) {
-        let s = sector_gross.get(sector).copied().unwrap_or(0.0) / equity;
+    let mut unds: Vec<(&str, bool)> = package
+        .iter()
+        .map(|o| {
+            (
+                o.instrument.underlying(),
+                o.instrument.asset_class == AssetClass::Event,
+            )
+        })
+        .collect();
+    unds.sort_unstable();
+    unds.dedup();
+    for (und, event) in unds {
+        let exposure = if event {
+            event_loss.get(und).copied().unwrap_or(0.0)
+        } else {
+            delta_post.get(und).copied().unwrap_or(0.0).abs()
+        };
+        let conc = exposure / equity;
+        let name = if multi && package.iter().any(|o| o.instrument.underlying() != und) {
+            format!("concentration:{und}")
+        } else {
+            "concentration".to_string()
+        };
         c.add(
-            "sector_exposure",
-            risk_reducing || s <= cap,
-            format!("sector {sector} gross {:.1}% of equity", s * 100.0),
-            Some(s),
-            Some(cap),
+            &name,
+            risk_reducing || conc <= limits.max_concentration_pct,
+            format!(
+                "{und} {} {:.1}% of equity",
+                if event { "worst-case loss" } else { "exposure" },
+                conc * 100.0
+            ),
+            Some(conc),
+            Some(limits.max_concentration_pct),
         );
+    }
+    if let Some(cap) = limits.max_sector_pct {
+        let mut sectors: Vec<&str> = package
+            .iter()
+            .filter_map(|o| sector_of(&o.instrument))
+            .collect();
+        sectors.sort_unstable();
+        sectors.dedup();
+        for sector in sectors {
+            let s = sector_gross.get(sector).copied().unwrap_or(0.0) / equity;
+            c.add(
+                "sector_exposure",
+                risk_reducing || s <= cap,
+                format!("sector {sector} gross {:.1}% of equity", s * 100.0),
+                Some(s),
+                Some(cap),
+            );
+        }
     }
     let net_delta: f64 = delta_post.values().sum();
     c.add(
@@ -481,19 +626,44 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         Some(limits.max_abs_dollar_gamma),
     );
 
-    // VaR: the larger of delta-normal (parametric) and delta-gamma historical
-    // simulation, so fat tails and short convexity are both charged.
+    // History the VaR model will use must not contain a probable unadjusted
+    // split: a 2:1 split read as a −50% day overstates historical VaR, and a
+    // reverse split as a +100% day hides short risk.
     let rh = &portfolio.returns_history;
+    let bad: Vec<String> = delta_post
+        .keys()
+        .filter_map(|u| {
+            rh.get(u)
+                .and_then(|r| probable_split(r))
+                .map(|(i, r)| format!("{u} day {i}: {:+.1}%", r * 100.0))
+        })
+        .collect();
+    if !bad.is_empty() {
+        c.add(
+            "history_quality",
+            risk_reducing,
+            format!(
+                "probable unadjusted corporate action in returns ({})",
+                bad.join("; ")
+            ),
+            None,
+            None,
+        );
+    }
+
+    // VaR: the larger of delta-normal (parametric) and delta-gamma historical
+    // simulation, so fat tails and short convexity are both charged; event
+    // contracts add their worst-case loss.
     let conf = limits.var_confidence;
     let fb = limits.fallback_daily_vol;
     let hs_post = historical_var_es(&delta_post, &gamma_post, rh, conf);
     let hs_pre = historical_var_es(&delta_pre, &gamma_pre, rh, conf);
     let par_post = delta_normal_var(&delta_post, rh, fb, conf);
     let par_pre = delta_normal_var(&delta_pre, rh, fb, conf);
-    let var_post = par_post.max(hs_post.map(|x| x.0).unwrap_or(0.0));
-    let var_pre = par_pre.max(hs_pre.map(|x| x.0).unwrap_or(0.0));
+    let var_post = par_post.max(hs_post.map(|x| x.0).unwrap_or(0.0)) + event_loss_post;
+    let var_pre = par_pre.max(hs_pre.map(|x| x.0).unwrap_or(0.0)) + event_loss_pre;
     let var_pct = var_post / equity;
-    let model = match hs_post {
+    let mut model = match hs_post {
         Some((hv, es)) => format!(
             "parametric {}, historical {}, ES {}",
             money(par_post),
@@ -505,6 +675,12 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
             money(par_post)
         ),
     };
+    if event_loss_post > 0.0 {
+        model.push_str(&format!(
+            ", event contracts at worst case {}",
+            money(event_loss_post)
+        ));
+    }
     c.add(
         "var_budget",
         var_post <= var_pre || var_pct <= limits.var_limit_pct,
@@ -523,7 +699,7 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         let dd = (1.0 - portfolio.equity / peak).max(0.0);
         c.add(
             "drawdown_breaker",
-            risk_reducing || dd < limits.max_drawdown_pct,
+            risk_reducing || dd < limits.max_drawdown_pct - super::breakers::LIMIT_EPS,
             format!("drawdown {:.2}% from high-water mark", dd * 100.0),
             Some(dd),
             Some(limits.max_drawdown_pct),
@@ -533,14 +709,16 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         let dl = (1.0 - portfolio.equity / start).max(0.0);
         c.add(
             "daily_loss_breaker",
-            risk_reducing || dl < limits.max_daily_loss_pct,
+            risk_reducing || dl < limits.max_daily_loss_pct - super::breakers::LIMIT_EPS,
             format!("down {:.2}% today", dl * 100.0),
             Some(dl),
             Some(limits.max_daily_loss_pct),
         );
     }
 
-    decision(c, Some(reference), Some(notional), risk_reducing)
+    let reference = leg_refs[0];
+    let leg_refs = if multi { leg_refs } else { Vec::new() };
+    decision(c, Some(reference), Some(notional), risk_reducing, leg_refs)
 }
 
 #[cfg(test)]
@@ -601,6 +779,7 @@ mod tests {
     fn req(o: OrderProposal, p: PortfolioSnapshot, l: RiskLimits) -> EvaluateRequest {
         EvaluateRequest {
             order: o,
+            legs: vec![],
             portfolio: p,
             quotes: qs(),
             limits: l,
@@ -667,6 +846,232 @@ mod tests {
             "{}",
             d.reason
         );
+    }
+
+    fn call(sym: &str, strike: f64) -> Instrument {
+        Instrument {
+            symbol: sym.into(),
+            asset_class: AssetClass::Option,
+            multiplier: None,
+            option: Some(OptionSpec {
+                underlying: "SPY".into(),
+                strike,
+                expiry: "2026-12-18".into(),
+                right: Right::Call,
+            }),
+            sector: None,
+        }
+    }
+
+    fn event(sym: &str) -> Instrument {
+        Instrument {
+            symbol: sym.into(),
+            asset_class: AssetClass::Event,
+            multiplier: None,
+            option: None,
+            sector: None,
+        }
+    }
+
+    fn leg(inst: Instrument, side: Side, qty: f64) -> OrderProposal {
+        OrderProposal {
+            instrument: inst,
+            side,
+            quantity: qty,
+            order_type: OrderType::Market,
+            limit_price: None,
+            source: None,
+        }
+    }
+
+    fn spread_quotes() -> BTreeMap<String, Quote> {
+        let mut m = qs();
+        let mut c500 = quote(14.90, 15.10);
+        c500.implied_vol = Some(0.20);
+        let mut c510 = quote(9.90, 10.10);
+        c510.implied_vol = Some(0.20);
+        m.insert("SPY261218C00500000".into(), c500);
+        m.insert("SPY261218C00510000".into(), c510);
+        m
+    }
+
+    /// Vega cap between the spread's vega and the naked short's: the short leg
+    /// alone fails, the vertical (long 500C / short 510C) passes, because the
+    /// package is charged as one book change.
+    #[test]
+    fn vertical_spread_is_charged_as_a_package_not_leg_by_leg() {
+        let long = leg(call("SPY261218C00500000", 500.0), Side::Buy, 10.0);
+        let short = leg(call("SPY261218C00510000", 510.0), Side::Sell, 10.0);
+        let mut l = RiskLimits::default();
+        // Net vega of the vertical is small; each leg alone carries ~10x that.
+        let single = |o: OrderProposal, l: &RiskLimits| {
+            evaluate(&EvaluateRequest {
+                order: o,
+                legs: vec![],
+                portfolio: snap(),
+                quotes: spread_quotes(),
+                limits: l.clone(),
+                now: NOW,
+            })
+        };
+        let v_short = single(short.clone(), &l)
+            .checks
+            .iter()
+            .find(|c| c.name == "vega")
+            .unwrap()
+            .value
+            .unwrap();
+        let pkg = |l: &RiskLimits| {
+            evaluate(&EvaluateRequest {
+                order: long.clone(),
+                legs: vec![short.clone()],
+                portfolio: snap(),
+                quotes: spread_quotes(),
+                limits: l.clone(),
+                now: NOW,
+            })
+        };
+        let v_pkg = pkg(&l)
+            .checks
+            .iter()
+            .find(|c| c.name == "vega")
+            .unwrap()
+            .value
+            .unwrap();
+        assert!(
+            v_pkg < 0.5 * v_short,
+            "spread vega {v_pkg} vs naked short {v_short}"
+        );
+        l.max_abs_vega = 0.5 * (v_pkg + v_short);
+        assert!(!single(short.clone(), &l).approved);
+        let d = pkg(&l);
+        assert!(d.approved, "{}", d.reason);
+        // Per-leg checks are named by leg; the package notional is the gross premium.
+        assert!(d
+            .checks
+            .iter()
+            .any(|c| c.name == "quote_fresh:SPY261218C00510000"));
+        assert_eq!(d.leg_reference_prices, vec![15.10, 9.90]);
+        let gross = 10.0 * 15.10 * 100.0 + 10.0 * 9.90 * 100.0;
+        assert!((d.order_notional.unwrap() - gross).abs() < 1e-9);
+    }
+
+    #[test]
+    fn package_repeating_a_symbol_is_rejected() {
+        let a = leg(call("SPY261218C00500000", 500.0), Side::Buy, 1.0);
+        let d = evaluate(&EvaluateRequest {
+            order: a.clone(),
+            legs: vec![a],
+            portfolio: snap(),
+            quotes: spread_quotes(),
+            limits: RiskLimits::default(),
+            now: NOW,
+        });
+        assert!(!d.approved && d.reason.contains("package_valid"));
+    }
+
+    /// Regression: `Quote::spread` clamps ask − bid at 0, so a crossed market
+    /// passed the spread check as a 0 bps spread.
+    #[test]
+    fn crossed_quote_is_rejected_not_read_as_zero_spread() {
+        let mut q = qs();
+        q.insert("AAPL".into(), quote(200.10, 199.90));
+        let mut r = req(order(Side::Buy, 10.0), snap(), RiskLimits::default());
+        r.quotes = q;
+        let d = evaluate(&r);
+        assert!(!d.approved);
+        assert!(
+            failed(&d).contains(&"quote_crossed".to_string()),
+            "{}",
+            d.reason
+        );
+    }
+
+    /// A long binary loses at most its value: 1000 contracts marked at 0.395 put
+    /// $395 at risk, all of it charged to VaR whatever the 1-day volatility.
+    /// (A 0.38/0.40 market is a 513 bps spread and fails the default spread cap.)
+    #[test]
+    fn event_contract_is_charged_at_worst_case_loss() {
+        let mut q = qs();
+        q.insert("EC:42:UP".into(), quote(0.39, 0.40));
+        let mut l = RiskLimits::default();
+        l.var_limit_pct = 0.0005; // $500 on $1m
+        let mk = |qty: f64, l: &RiskLimits| {
+            evaluate(&EvaluateRequest {
+                order: leg(event("EC:42:UP"), Side::Buy, qty),
+                legs: vec![],
+                portfolio: snap(),
+                quotes: q.clone(),
+                limits: l.clone(),
+                now: NOW,
+            })
+        };
+        let d = mk(1000.0, &l);
+        assert!(d.approved, "{}", d.reason);
+        let var = d.checks.iter().find(|c| c.name == "var_budget").unwrap();
+        // Worst case at the mid (0.395): 1000·0.395 = $395 = 0.0395% of equity.
+        assert!(
+            (var.value.unwrap() - 395.0 / 1e6).abs() < 1e-12,
+            "{:?}",
+            var
+        );
+        assert!(!mk(2000.0, &l).approved); // $790 > $500
+    }
+
+    #[test]
+    fn event_contract_cannot_be_shorted_and_needs_a_probability_price() {
+        let mut q = qs();
+        q.insert("EC:42:UP".into(), quote(0.38, 0.40));
+        q.insert("EC:43:UP".into(), quote(1.00, 1.02));
+        let run = |o: OrderProposal| {
+            evaluate(&EvaluateRequest {
+                order: o,
+                legs: vec![],
+                portfolio: snap(),
+                quotes: q.clone(),
+                limits: RiskLimits::default(),
+                now: NOW,
+            })
+        };
+        assert!(failed(&run(leg(event("EC:42:UP"), Side::Sell, 10.0)))
+            .contains(&"no_short".to_string()));
+        assert!(failed(&run(leg(event("EC:43:UP"), Side::Buy, 10.0)))
+            .contains(&"event_price".to_string()));
+    }
+
+    #[test]
+    fn probable_split_flags_split_ratios_not_ordinary_crashes() {
+        assert_eq!(probable_split(&[0.01, -0.50, 0.0]), Some((1, -0.50))); // 2:1
+        assert_eq!(probable_split(&[-0.6667]).map(|x| x.0), Some(0)); // 3:1
+        assert_eq!(probable_split(&[9.0]).map(|x| x.0), Some(0)); // 1:10 reverse
+        assert_eq!(probable_split(&[-0.35, 0.29, -0.20]), None); // a crash, not a split
+        assert_eq!(probable_split(&[f64::NAN]).map(|x| x.0), Some(0));
+    }
+
+    #[test]
+    fn unadjusted_split_in_history_blocks_new_risk_but_not_reductions() {
+        let mut hist: Vec<f64> = (0..60)
+            .map(|i| 0.01 * ((i % 7) as f64 - 3.0) / 3.0)
+            .collect();
+        hist[30] = -0.50;
+        let mut p = snap();
+        p.returns_history.insert("AAPL".into(), hist);
+        p.holdings.push(Holding {
+            instrument: eq("AAPL"),
+            quantity: 100.0,
+        });
+        let d = evaluate(&req(
+            order(Side::Buy, 10.0),
+            p.clone(),
+            RiskLimits::default(),
+        ));
+        assert!(
+            failed(&d).contains(&"history_quality".to_string()),
+            "{}",
+            d.reason
+        );
+        let d = evaluate(&req(order(Side::Sell, 50.0), p, RiskLimits::default()));
+        assert!(d.approved, "{}", d.reason);
     }
 
     #[test]

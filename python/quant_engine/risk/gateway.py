@@ -32,7 +32,7 @@ from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple,
 
 from quant_engine import _core
 
-AssetClass = Literal["equity", "option", "crypto"]
+AssetClass = Literal["equity", "option", "crypto", "event"]
 Side = Literal["buy", "sell"]
 
 
@@ -97,6 +97,15 @@ def equity(symbol: str, sector: Optional[str] = None) -> Instrument:
 
 def crypto(symbol: str, sector: Optional[str] = "crypto") -> Instrument:
     return Instrument(symbol=symbol, asset_class="crypto", sector=sector)
+
+
+def event_contract(symbol: str, sector: Optional[str] = "event") -> Instrument:
+    """A binary event contract paying 1 per contract (price in (0, 1)).
+
+    The gateway charges it at its worst-case loss: p·q for a long,
+    (1 − p)·|q| for a short (shorts are refused: buy the other outcome).
+    """
+    return Instrument(symbol=symbol, asset_class="event", sector=sector)
 
 
 def option(
@@ -238,7 +247,7 @@ class RiskLimits:
     max_abs_dollar_gamma: float = 50_000.0
     allow_short: bool = True
     allowed_asset_classes: List[AssetClass] = field(
-        default_factory=lambda: ["equity", "option", "crypto"]
+        default_factory=lambda: ["equity", "option", "crypto", "event"]
     )
     restricted_symbols: List[str] = field(default_factory=list)
     risk_free_rate: float = 0.04
@@ -290,13 +299,15 @@ class RiskDecision:
     reference_price: Optional[float]
     order_notional: Optional[float]
     risk_reducing: bool
+    # Reference price of each leg of a package, in leg order; empty for one order.
+    leg_reference_prices: Tuple[float, ...] = ()
 
     @property
     def failures(self) -> List[CheckResult]:
         return [c for c in self.checks if not c.passed]
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "approved": self.approved,
             "reason": self.reason,
             "reference_price": self.reference_price,
@@ -304,6 +315,9 @@ class RiskDecision:
             "risk_reducing": self.risk_reducing,
             "checks": [c.to_dict() for c in self.checks],
         }
+        if self.leg_reference_prices:  # absent for one order, as the engine writes it
+            d["leg_reference_prices"] = list(self.leg_reference_prices)
+        return d
 
 
 # ── Engine calls ─────────────────────────────────────────────────────────────
@@ -315,15 +329,23 @@ def build_request(
     quotes: Mapping[str, Quote],
     limits: Optional[RiskLimits] = None,
     now: Optional[Union[datetime, float]] = None,
+    legs: Sequence[OrderProposal] = (),
 ) -> Dict[str, Any]:
-    """The engine's complete input as JSON-ready data: store it to replay a decision."""
-    return {
+    """The engine's complete input as JSON-ready data: store it to replay a decision.
+
+    `legs` are further orders sent with `order` as one package (a spread):
+    the engine applies them all before the portfolio checks.
+    """
+    req = {
         "order": order.to_dict(),
         "portfolio": portfolio.to_dict(),
         "quotes": {s: q.to_dict() for s, q in quotes.items()},
         "limits": (limits or RiskLimits()).to_dict(),
         "now": _epoch(now if now is not None else datetime.now(timezone.utc)),
     }
+    if legs:
+        req["legs"] = [leg.to_dict() for leg in legs]
+    return req
 
 
 def _decision(raw: Mapping[str, Any]) -> RiskDecision:
@@ -334,6 +356,7 @@ def _decision(raw: Mapping[str, Any]) -> RiskDecision:
         reference_price=raw["reference_price"],
         order_notional=raw["order_notional"],
         risk_reducing=raw["risk_reducing"],
+        leg_reference_prices=tuple(raw.get("leg_reference_prices") or ()),
     )
 
 
@@ -357,9 +380,10 @@ def evaluate(
     quotes: Mapping[str, Quote],
     limits: Optional[RiskLimits] = None,
     now: Optional[Union[datetime, float]] = None,
+    legs: Sequence[OrderProposal] = (),
 ) -> RiskDecision:
-    """Run every pre-trade check on one order."""
-    return evaluate_request(build_request(order, portfolio, quotes, limits, now))
+    """Run every pre-trade check on one order, or on a package (`order` + `legs`)."""
+    return evaluate_request(build_request(order, portfolio, quotes, limits, now, legs))
 
 
 def default_limits() -> Dict[str, Any]:
@@ -389,6 +413,8 @@ def size_position(
     min_quantity: float = 1e-4,
     max_win_prob: float = 0.75,
     win_prob: Optional[float] = None,
+    round_trip_cost: Optional[float] = None,
+    risk_unit: Optional[float] = None,
 ) -> SizeResult:
     """Fractional-Kelly size for a signal score in [-1, 1].
 
@@ -396,6 +422,11 @@ def size_position(
     (no bet) to `max_win_prob` at ±1. Pass `win_prob` (a calibrated P(win),
     see `quant_engine.alpha.calibrate`) to size from it instead; the score then
     only sets the direction. Non-finite inputs size to zero.
+
+    `round_trip_cost` (fraction of notional, see `transaction_cost`) with
+    `risk_unit` (the loss of a losing bet as a fraction of notional, e.g.
+    σ_d·√horizon) sizes on the edge after costs: a bet wins b − c and loses
+    1 + c with c = cost / risk_unit, so the breakeven rises to (1 + c)/(1 + b).
     """
     if not all(math.isfinite(float(x)) for x in (score, nav, price)):
         return SizeResult(None, 0.0, 0.0, 0.0, "non-finite input")
@@ -405,6 +436,8 @@ def size_position(
         "price": float(price),
         "risk_weight": risk_weight,
         "win_prob": None if win_prob is None else float(win_prob),
+        "round_trip_cost": None if round_trip_cost is None else float(round_trip_cost),
+        "risk_unit": None if risk_unit is None else float(risk_unit),
         "params": {
             "payoff_odds": payoff_odds,
             "kelly_multiplier": kelly_multiplier,
@@ -492,6 +525,173 @@ def reconcile(
     return json.loads(_core.risk_reconcile_json(json.dumps(req, allow_nan=True)))
 
 
+@dataclass(frozen=True)
+class TransactionCost:
+    half_spread: float
+    impact: float
+    fees: float
+    per_side: float
+    borrow: float
+    round_trip: float
+    round_trip_usd: float
+    participation: float
+    over_participation: bool
+    half_spread_from_quote: bool
+
+
+def transaction_cost(
+    price: float,
+    quantity: float,
+    *,
+    side: Side = "buy",
+    bid: Optional[float] = None,
+    ask: Optional[float] = None,
+    adv: Optional[float] = None,
+    daily_vol: Optional[float] = None,
+    holding_days: float = 0.0,
+    opens_short: bool = False,
+    **params: float,
+) -> TransactionCost:
+    """Cost of one trade as fractions of notional (Rust `risk::costs`).
+
+    Per side: half-spread + k·σ_d·√(Q/ADV) (square-root impact) + fees; a round
+    trip pays both sides, plus borrow for a short. Without an ADV the impact is
+    charged at `max_participation`. Raises ValueError on a crossed quote or a
+    non-positive price or quantity. `params`: impact_k, fee_bps,
+    default_half_spread_bps, default_daily_vol, max_participation,
+    borrow_rate_annual.
+    """
+    req = {
+        "price": float(price),
+        "quantity": float(quantity),
+        "side": side,
+        "bid": bid,
+        "ask": ask,
+        "adv": adv,
+        "daily_vol": daily_vol,
+        "holding_days": float(holding_days),
+        "opens_short": bool(opens_short),
+        "params": params,
+    }
+    return TransactionCost(
+        **json.loads(_core.risk_cost_json(json.dumps(req, allow_nan=True)))
+    )
+
+
+def size_with_costs(
+    score: float,
+    nav: float,
+    price: float,
+    *,
+    daily_vol: Optional[float],
+    horizon_days: float,
+    position_scale: float = 1.0,
+    adv: Optional[float] = None,
+    bid: Optional[float] = None,
+    ask: Optional[float] = None,
+    risk_weight: Optional[float] = None,
+    win_prob: Optional[float] = None,
+    opens_short: Optional[bool] = None,
+    cost_params: Optional[Mapping[str, float]] = None,
+    **size_params: Any,
+) -> Tuple[SizeResult, Optional[TransactionCost]]:
+    """Kelly fraction net of trading costs, for a bet held `horizon_days`.
+
+    The risk unit is the typical loss of a losing bet, σ_d·√H (a random walk
+    over H days), and c = round-trip cost / risk unit (see `size_position`).
+    Impact depends on size, so the cost is estimated at the cost-free size
+    Q₀ = nav·f₀·position_scale/price and the fraction re-sized once with it.
+    The net size is never above Q₀ and impact rises with size, so the cost
+    used is at least the cost of the trade made: the estimate errs high.
+
+    Without a usable volatility estimate costs cannot be charged, so there is
+    no bet (fail closed). `opens_short` defaults to "a sell is a new short"
+    (borrow charged), the conservative reading. Returns (size, cost): the
+    size's `kelly_fraction` is the fraction of the unit position (its notional
+    and quantity are per unit of nav and price); cost is None when the
+    cost-free size is already zero.
+    """
+    params = {"max_position_pct": 1.0, "min_quantity": 0.0, **size_params}
+    gross = size_position(score, nav=1.0, price=1.0, risk_weight=risk_weight, win_prob=win_prob, **params)
+    if gross.kelly_fraction <= 0.0 or gross.side is None:
+        return gross, None
+    if daily_vol is None or not (math.isfinite(daily_vol) and daily_vol > 0.0):
+        return SizeResult(None, 0.0, 0.0, 0.0, "no volatility estimate: costs cannot be charged"), None
+    if not (math.isfinite(horizon_days) and horizon_days > 0.0):
+        raise ValueError("horizon_days must be finite and > 0")
+    if not (math.isfinite(position_scale) and position_scale > 0.0):
+        raise ValueError("position_scale must be finite and > 0")
+    q0 = float(nav) * gross.kelly_fraction * position_scale / float(price)
+    if not (q0 > 0.0 and math.isfinite(q0)):
+        return SizeResult(None, 0.0, 0.0, 0.0, "non-positive size"), None
+    cost = transaction_cost(
+        price, q0, side=gross.side, bid=bid, ask=ask, adv=adv, daily_vol=daily_vol,
+        holding_days=horizon_days,
+        opens_short=(gross.side == "sell") if opens_short is None else bool(opens_short),
+        **dict(cost_params or {}),
+    )
+    risk_unit = daily_vol * math.sqrt(horizon_days)
+    net = size_position(score, nav=1.0, price=1.0, risk_weight=risk_weight, win_prob=win_prob,
+                        round_trip_cost=cost.round_trip, risk_unit=risk_unit, **params)
+    return net, cost
+
+
+def probable_split(returns: Sequence[float]) -> Optional[Tuple[int, float]]:
+    """First return that looks like an unadjusted split or a bad print (Rust).
+
+    |r| ≥ 30% with 1 + r within 1% of k or 1/k for a common split ratio k, or a
+    non-finite return or r ≤ −100%. Returns (index, r) or None. A hit means the
+    price series needs its corporate actions checked before it is used.
+    """
+    hit = _core.risk_probable_split([float(r) for r in returns])
+    return None if hit is None else (int(hit[0]), float(hit[1]))
+
+
+def portfolio_breaker(
+    equity: float,
+    peak_equity: Optional[float],
+    day_start_equity: Optional[float],
+    max_drawdown_pct: float,
+    max_daily_loss_pct: float,
+) -> Dict[str, Any]:
+    """{trip, reason, value, limit}: whether the loss state should latch the kill switch."""
+    req = {
+        "equity": float(equity),
+        "peak_equity": peak_equity,
+        "day_start_equity": day_start_equity,
+        "max_drawdown_pct": float(max_drawdown_pct),
+        "max_daily_loss_pct": float(max_daily_loss_pct),
+    }
+    return json.loads(
+        _core.risk_portfolio_breaker_json(json.dumps(req, allow_nan=True))
+    )
+
+
+def strategy_breaker(
+    returns: Sequence[float],
+    *,
+    alpha: float = 0.01,
+    n_strategies: int = 1,
+    min_obs: int = 30,
+    expected_edge: float = 0.0,
+) -> Dict[str, Any]:
+    """One-sided test that a strategy's realised (net) returns are below its edge.
+
+    Trips when z = (mean − edge)/(s/√n) ≤ −Φ⁻¹(1 − α/m) with n ≥ min_obs;
+    returns {trip, reason, n, mean, z, z_crit}.
+    """
+    req = {
+        "returns": [float(x) for x in returns],
+        "params": {
+            "alpha": alpha,
+            "n_strategies": int(n_strategies),
+            "min_obs": int(min_obs),
+            "expected_edge": float(expected_edge),
+        },
+    }
+    return json.loads(_core.risk_strategy_breaker_json(json.dumps(req, allow_nan=True)))
+
+
 __all__ = [
     "CheckResult",
     "Holding",
@@ -509,6 +709,13 @@ __all__ = [
     "equity",
     "evaluate",
     "evaluate_request",
+    "event_contract",
+    "portfolio_breaker",
+    "strategy_breaker",
+    "transaction_cost",
+    "size_with_costs",
+    "probable_split",
+    "TransactionCost",
     "incremental_var",
     "portfolio_var",
     "option",
