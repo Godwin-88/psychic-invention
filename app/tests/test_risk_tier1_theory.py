@@ -113,3 +113,37 @@ def test_portfolio_breaker_latches_at_the_limit():
         "trip"
     ]  # 1 − 0.9 = 0.0999…98
     assert not g.portfolio_breaker(91.0, 100.0, 92.0, 0.10, 0.03)["trip"]
+
+
+def test_size_with_costs_is_never_above_the_cost_free_size_and_errs_high():
+    """Impact is estimated at the cost-free size Q0 ≥ the net size, so it is an
+    upper bound on the impact actually paid (impact is increasing in Q)."""
+    from quant_engine.risk import gateway as g
+
+    gross = g.size_position(0.6, nav=1.0, price=1.0, max_position_pct=1.0, min_quantity=0.0)
+    net, cost = g.size_with_costs(0.6, 1_000_000, 100.0, daily_vol=0.02, horizon_days=5,
+                                  position_scale=0.2, adv=2_000_000)
+    assert 0 < net.kelly_fraction < gross.kelly_fraction
+    q_net = 1_000_000 * net.kelly_fraction * 0.2 / 100.0
+    at_net = g.transaction_cost(100.0, q_net, adv=2_000_000, daily_vol=0.02, holding_days=5,
+                                opens_short=False)
+    assert cost.impact >= at_net.impact
+
+
+def test_size_with_costs_no_volatility_is_no_bet():
+    from quant_engine.risk import gateway as g
+
+    net, cost = g.size_with_costs(0.6, 1e6, 100.0, daily_vol=None, horizon_days=5)
+    assert net.kelly_fraction == 0.0 and cost is None and "volatility" in net.reason
+    zero, c0 = g.size_with_costs(0.0, 1e6, 100.0, daily_vol=0.02, horizon_days=5)
+    assert zero.kelly_fraction == 0.0 and c0 is None  # no information, no bet, no cost
+
+
+def test_probable_split_binding_flags_splits_and_bad_prints_only():
+    from quant_engine.risk import gateway as g
+
+    assert g.probable_split([0.01, -0.5, 0.02]) == (1, -0.5)       # 2-for-1 unadjusted
+    assert g.probable_split([0.01, 2.0]) == (1, 2.0)               # 1-for-3 reverse
+    assert g.probable_split([0.01, float("nan")])[0] == 1          # bad print
+    assert g.probable_split([0.01, -0.35, 0.02]) is None           # a real crash, not a ratio
+    assert g.probable_split([]) is None

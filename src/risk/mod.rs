@@ -61,6 +61,14 @@ pub fn risk_strategy_breaker_json(request: &str) -> PyResult<String> {
     dump(&breakers::strategy(&req))
 }
 
+/// First return that looks like an unadjusted split or a bad print, as
+/// (index, return), or None (`stats::probable_split`). Takes the list
+/// directly so NaN and infinities reach the check (JSON cannot carry them).
+#[pyfunction]
+pub fn risk_probable_split(returns: Vec<f64>) -> Option<(usize, f64)> {
+    stats::probable_split(&returns)
+}
+
 /// Ledger-vs-broker position reconciliation. JSON in, JSON out.
 #[pyfunction]
 pub fn risk_reconcile_json(request: &str) -> PyResult<String> {

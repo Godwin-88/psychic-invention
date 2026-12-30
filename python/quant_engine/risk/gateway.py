@@ -578,6 +578,75 @@ def transaction_cost(
     )
 
 
+def size_with_costs(
+    score: float,
+    nav: float,
+    price: float,
+    *,
+    daily_vol: Optional[float],
+    horizon_days: float,
+    position_scale: float = 1.0,
+    adv: Optional[float] = None,
+    bid: Optional[float] = None,
+    ask: Optional[float] = None,
+    risk_weight: Optional[float] = None,
+    win_prob: Optional[float] = None,
+    opens_short: Optional[bool] = None,
+    cost_params: Optional[Mapping[str, float]] = None,
+    **size_params: Any,
+) -> Tuple[SizeResult, Optional[TransactionCost]]:
+    """Kelly fraction net of trading costs, for a bet held `horizon_days`.
+
+    The risk unit is the typical loss of a losing bet, σ_d·√H (a random walk
+    over H days), and c = round-trip cost / risk unit (see `size_position`).
+    Impact depends on size, so the cost is estimated at the cost-free size
+    Q₀ = nav·f₀·position_scale/price and the fraction re-sized once with it.
+    The net size is never above Q₀ and impact rises with size, so the cost
+    used is at least the cost of the trade made: the estimate errs high.
+
+    Without a usable volatility estimate costs cannot be charged, so there is
+    no bet (fail closed). `opens_short` defaults to "a sell is a new short"
+    (borrow charged), the conservative reading. Returns (size, cost): the
+    size's `kelly_fraction` is the fraction of the unit position (its notional
+    and quantity are per unit of nav and price); cost is None when the
+    cost-free size is already zero.
+    """
+    params = {"max_position_pct": 1.0, "min_quantity": 0.0, **size_params}
+    gross = size_position(score, nav=1.0, price=1.0, risk_weight=risk_weight, win_prob=win_prob, **params)
+    if gross.kelly_fraction <= 0.0 or gross.side is None:
+        return gross, None
+    if daily_vol is None or not (math.isfinite(daily_vol) and daily_vol > 0.0):
+        return SizeResult(None, 0.0, 0.0, 0.0, "no volatility estimate: costs cannot be charged"), None
+    if not (math.isfinite(horizon_days) and horizon_days > 0.0):
+        raise ValueError("horizon_days must be finite and > 0")
+    if not (math.isfinite(position_scale) and position_scale > 0.0):
+        raise ValueError("position_scale must be finite and > 0")
+    q0 = float(nav) * gross.kelly_fraction * position_scale / float(price)
+    if not (q0 > 0.0 and math.isfinite(q0)):
+        return SizeResult(None, 0.0, 0.0, 0.0, "non-positive size"), None
+    cost = transaction_cost(
+        price, q0, side=gross.side, bid=bid, ask=ask, adv=adv, daily_vol=daily_vol,
+        holding_days=horizon_days,
+        opens_short=(gross.side == "sell") if opens_short is None else bool(opens_short),
+        **dict(cost_params or {}),
+    )
+    risk_unit = daily_vol * math.sqrt(horizon_days)
+    net = size_position(score, nav=1.0, price=1.0, risk_weight=risk_weight, win_prob=win_prob,
+                        round_trip_cost=cost.round_trip, risk_unit=risk_unit, **params)
+    return net, cost
+
+
+def probable_split(returns: Sequence[float]) -> Optional[Tuple[int, float]]:
+    """First return that looks like an unadjusted split or a bad print (Rust).
+
+    |r| ≥ 30% with 1 + r within 1% of k or 1/k for a common split ratio k, or a
+    non-finite return or r ≤ −100%. Returns (index, r) or None. A hit means the
+    price series needs its corporate actions checked before it is used.
+    """
+    hit = _core.risk_probable_split([float(r) for r in returns])
+    return None if hit is None else (int(hit[0]), float(hit[1]))
+
+
 def portfolio_breaker(
     equity: float,
     peak_equity: Optional[float],
@@ -644,6 +713,8 @@ __all__ = [
     "portfolio_breaker",
     "strategy_breaker",
     "transaction_cost",
+    "size_with_costs",
+    "probable_split",
     "TransactionCost",
     "incremental_var",
     "portfolio_var",

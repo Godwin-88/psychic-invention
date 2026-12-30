@@ -77,6 +77,7 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(risk::risk_cost_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_portfolio_breaker_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_strategy_breaker_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_probable_split, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_default_limits_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_portfolio_var_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_historical_var_json, m)?)?;
