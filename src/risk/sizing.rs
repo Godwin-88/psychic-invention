@@ -57,6 +57,13 @@ pub struct SizeRequest {
     /// Calibrated P(win) in [0, 1]; replaces the linear score map when set.
     #[serde(default)]
     pub win_prob: Option<f64>,
+    /// Round-trip transaction cost, fraction of notional (`costs::estimate`).
+    #[serde(default)]
+    pub round_trip_cost: Option<f64>,
+    /// Loss of a losing bet, fraction of notional (e.g. σ_d·√horizon): the unit
+    /// the payoff odds are quoted in. Needed to put the cost in those units.
+    #[serde(default)]
+    pub risk_unit: Option<f64>,
     #[serde(default)]
     pub params: SizingParams,
 }
@@ -75,6 +82,22 @@ pub fn kelly_fraction(score: f64, risk_weight: Option<f64>, p: &SizingParams) ->
     kelly_fraction_with(score, None, risk_weight, p)
 }
 
+/// Kelly with a cost c per unit staked (round-trip cost in units of the loss).
+/// A bet then wins b − c and loses 1 + c, so (Kelly 1956, two outcomes)
+///
+///   f* = (p·(b − c) − (1 − p)·(1 + c)) / ((b − c)(1 + c))
+///      = (p·(1 + b) − (1 + c)) / ((b − c)(1 + c)),
+///
+/// zero below the cost-adjusted breakeven p* = (1 + c)/(1 + b), and zero when
+/// c ≥ b (the cost eats the whole win). c = 0 gives (p·(1 + b) − 1)/b.
+/// Written in the second form so the breakeven is an exact zero.
+pub fn kelly_full_with_cost(win: f64, b: f64, c: f64) -> f64 {
+    if !(win.is_finite() && b.is_finite() && c.is_finite()) || b <= 0.0 || c < 0.0 || c >= b {
+        return 0.0;
+    }
+    ((win * (1.0 + b) - (1.0 + c)) / ((b - c) * (1.0 + c))).max(0.0)
+}
+
 /// As `kelly_fraction`, with an optional calibrated win probability.
 /// Kelly (1956): f* = (p·b − (1 − p)) / b, floored at 0 (no edge, no bet).
 /// Computed as (p·(1 + b) − 1) / b: the textbook form subtracts two nearly
@@ -83,6 +106,17 @@ pub fn kelly_fraction_with(
     score: f64,
     win_prob: Option<f64>,
     risk_weight: Option<f64>,
+    p: &SizingParams,
+) -> f64 {
+    kelly_fraction_net(score, win_prob, risk_weight, 0.0, p)
+}
+
+/// As `kelly_fraction_with`, net of a cost `c` per unit staked (see `kelly_full_with_cost`).
+pub fn kelly_fraction_net(
+    score: f64,
+    win_prob: Option<f64>,
+    risk_weight: Option<f64>,
+    c: f64,
     p: &SizingParams,
 ) -> f64 {
     if !score.is_finite() || score == 0.0 || p.payoff_odds.is_nan() || p.payoff_odds <= 0.0 {
@@ -102,8 +136,8 @@ pub fn kelly_fraction_with(
             breakeven + s * (top - breakeven)
         }
     };
-    let full = (win * (1.0 + p.payoff_odds) - 1.0) / p.payoff_odds;
-    let mut f = full.max(0.0) * p.kelly_multiplier;
+    let full = kelly_full_with_cost(win, p.payoff_odds, c);
+    let mut f = full * p.kelly_multiplier;
     if let Some(w) = risk_weight.filter(|w| w.is_finite() && *w > 0.0 && *w <= 1.0) {
         f *= w;
     }
@@ -124,9 +158,22 @@ pub fn size(req: &SizeRequest) -> SizeResult {
     if !(req.price.is_finite() && req.price > 0.0) {
         return none("no valid price");
     }
-    let f = kelly_fraction_with(req.score, req.win_prob, req.risk_weight, &req.params);
+    let c = match (req.round_trip_cost, req.risk_unit) {
+        (None, _) => 0.0,
+        (Some(cost), Some(unit))
+            if cost.is_finite() && cost >= 0.0 && unit.is_finite() && unit > 0.0 =>
+        {
+            cost / unit
+        }
+        (Some(_), _) => return none("cost needs a finite cost >= 0 and a positive risk unit"),
+    };
+    let f = kelly_fraction_net(req.score, req.win_prob, req.risk_weight, c, &req.params);
     if f <= 0.0 {
-        return none("kelly fraction is zero");
+        return none(if c > 0.0 {
+            "kelly fraction is zero after costs"
+        } else {
+            "kelly fraction is zero"
+        });
     }
     let notional = req.nav * f * req.params.max_position_pct;
     let quantity = notional / req.price;
@@ -181,6 +228,8 @@ mod tests {
             price: 100.0,
             risk_weight: None,
             win_prob: None,
+            round_trip_cost: None,
+            risk_unit: None,
             params: SizingParams::default(),
         });
         assert_eq!(r.side.as_deref(), Some("sell"));
@@ -192,6 +241,8 @@ mod tests {
             price: 0.0,
             risk_weight: None,
             win_prob: None,
+            round_trip_cost: None,
+            risk_unit: None,
             params: SizingParams::default()
         })
         .side
@@ -228,5 +279,47 @@ mod tests {
                 "b={b}"
             );
         }
+    }
+
+    #[test]
+    fn cost_moves_the_breakeven_and_zero_cost_changes_nothing() {
+        let p = SizingParams::default();
+        let b = p.payoff_odds;
+        for &w in &[0.41, 0.5, 0.6, 0.75] {
+            let plain = (w * (1.0 + b) - 1.0) / b;
+            assert!((kelly_full_with_cost(w, b, 0.0) - plain.max(0.0)).abs() < 1e-15);
+        }
+        // Cost-adjusted breakeven p* = (1 + c)/(1 + b) is an exact zero bet.
+        let c = 0.1;
+        assert_eq!(kelly_full_with_cost((1.0 + c) / (1.0 + b), b, c), 0.0);
+        // A cost at or above the win is never a bet.
+        assert_eq!(kelly_full_with_cost(0.99, b, b), 0.0);
+        // Costs only shrink a bet.
+        assert!(kelly_full_with_cost(0.6, b, c) < kelly_full_with_cost(0.6, b, 0.0));
+    }
+
+    #[test]
+    fn small_edge_is_no_bet_once_costs_are_charged() {
+        let mut r = SizeRequest {
+            score: 0.05,
+            nav: 1e6,
+            price: 100.0,
+            risk_weight: None,
+            win_prob: None,
+            round_trip_cost: None,
+            risk_unit: None,
+            params: SizingParams::default(),
+        };
+        assert!(size(&r).quantity > 0.0);
+        // 30 bps round trip against a 2%·√5 ≈ 4.47% loss unit: c ≈ 0.067. A 0.05
+        // score maps to p = 0.4175, so p·(1 + b) = 1.044 < 1 + c: no edge left.
+        r.round_trip_cost = Some(0.003);
+        r.risk_unit = Some(0.02 * 5f64.sqrt());
+        let s = size(&r);
+        assert_eq!(s.quantity, 0.0);
+        assert!(s.reason.contains("after costs"), "{}", s.reason);
+        // A cost without its unit fails closed.
+        r.risk_unit = None;
+        assert_eq!(size(&r).quantity, 0.0);
     }
 }

@@ -1,18 +1,18 @@
 /*!
  * Performance Monitoring Module
- * 
+ *
  * This module provides real-time performance monitoring and optimization
  * capabilities for the pricing engine. It tracks execution times, memory usage,
  * and throughput metrics to ensure production-grade performance.
- * 
+ *
  * Requirements: 6.1, 6.2, 6.3
  */
 
 use pyo3::prelude::*;
-use std::time::{Duration, Instant};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Performance metrics structure
 #[derive(Debug, Clone)]
@@ -55,55 +55,54 @@ impl PerformanceMonitor {
             operation_counts: Arc::new(Mutex::new(HashMap::new())),
         }
     }
-    
+
     /// Record the execution time of an operation
     pub fn record_operation(&self, operation_name: &str, duration: Duration) {
         // Record timing
         {
             let mut metrics = self.metrics.lock().unwrap();
-            metrics.entry(operation_name.to_string())
+            metrics
+                .entry(operation_name.to_string())
                 .or_insert_with(Vec::new)
                 .push(duration);
         }
-        
+
         // Increment counter
         {
             let mut counts = self.operation_counts.lock().unwrap();
-            counts.entry(operation_name.to_string())
+            counts
+                .entry(operation_name.to_string())
                 .or_insert_with(|| AtomicU64::new(0))
                 .fetch_add(1, Ordering::Relaxed);
         }
     }
-    
+
     /// Get performance metrics for a specific operation
     pub fn get_metrics(&self, operation_name: &str) -> Option<PerformanceMetrics> {
         let metrics = self.metrics.lock().unwrap();
         let counts = self.operation_counts.lock().unwrap();
-        
-        if let (Some(times), Some(counter)) = (
-            metrics.get(operation_name),
-            counts.get(operation_name)
-        ) {
+
+        if let (Some(times), Some(counter)) =
+            (metrics.get(operation_name), counts.get(operation_name))
+        {
             if times.is_empty() {
                 return None;
             }
-            
+
             let operation_count = counter.load(Ordering::Relaxed);
-            let times_ms: Vec<f64> = times.iter()
-                .map(|d| d.as_secs_f64() * 1000.0)
-                .collect();
-            
+            let times_ms: Vec<f64> = times.iter().map(|d| d.as_secs_f64() * 1000.0).collect();
+
             let total_time_ms: f64 = times_ms.iter().sum();
             let average_time_ms = total_time_ms / times_ms.len() as f64;
             let min_time_ms = times_ms.iter().fold(f64::INFINITY, |a, &b| a.min(b));
             let max_time_ms = times_ms.iter().fold(0.0f64, |a, &b| a.max(b));
-            
+
             let throughput_ops_per_sec = if total_time_ms > 0.0 {
                 (operation_count as f64) / (total_time_ms / 1000.0)
             } else {
                 0.0
             };
-            
+
             Some(PerformanceMetrics {
                 operation_count,
                 total_time_ms,
@@ -116,7 +115,7 @@ impl PerformanceMonitor {
             None
         }
     }
-    
+
     /// Clear metrics for a specific operation
     pub fn clear_metrics(&self, operation_name: &str) {
         {
@@ -128,7 +127,7 @@ impl PerformanceMonitor {
             counts.remove(operation_name);
         }
     }
-    
+
     /// Get all available operation names
     pub fn get_operation_names(&self) -> Vec<String> {
         let metrics = self.metrics.lock().unwrap();
@@ -163,56 +162,66 @@ pub struct TimedPricingEngine;
 
 impl TimedPricingEngine {
     /// Timed Black-Scholes call pricing
-    pub fn price_call_timed(
-        s: f64, k: f64, tau: f64, r: f64, sigma: f64
-    ) -> PyResult<f64> {
+    pub fn price_call_timed(s: f64, k: f64, tau: f64, r: f64, sigma: f64) -> PyResult<f64> {
         let start = Instant::now();
         let result = crate::black_scholes::price_call(s, k, tau, r, sigma, 0.0);
         let duration = start.elapsed();
         GLOBAL_MONITOR.record_operation("bs_call", duration);
         result
     }
-    
+
     /// Timed Black-Scholes put pricing
-    pub fn price_put_timed(
-        s: f64, k: f64, tau: f64, r: f64, sigma: f64
-    ) -> PyResult<f64> {
+    pub fn price_put_timed(s: f64, k: f64, tau: f64, r: f64, sigma: f64) -> PyResult<f64> {
         let start = Instant::now();
         let result = crate::black_scholes::price_put(s, k, tau, r, sigma, 0.0);
         let duration = start.elapsed();
         GLOBAL_MONITOR.record_operation("bs_put", duration);
         result
     }
-    
+
     /// Timed FFT call pricing
-    pub fn price_call_fft_timed(
-        s: f64, k: f64, tau: f64, r: f64, sigma: f64
-    ) -> PyResult<f64> {
+    pub fn price_call_fft_timed(s: f64, k: f64, tau: f64, r: f64, sigma: f64) -> PyResult<f64> {
         let start = Instant::now();
-        let result = crate::fft_pricing_enhanced::price_call_fft_optimized(s, k, tau, r, sigma, 0.0);
+        let result =
+            crate::fft_pricing_enhanced::price_call_fft_optimized(s, k, tau, r, sigma, 0.0);
         let duration = start.elapsed();
         GLOBAL_MONITOR.record_operation("fft_call", duration);
         result
     }
-    
+
     /// Timed Heston call pricing
     pub fn price_heston_call_timed(
-        s: f64, k: f64, v0: f64, r: f64, kappa: f64, theta: f64, sigma_v: f64, rho: f64, tau: f64
+        s: f64,
+        k: f64,
+        v0: f64,
+        r: f64,
+        kappa: f64,
+        theta: f64,
+        sigma_v: f64,
+        rho: f64,
+        tau: f64,
     ) -> PyResult<f64> {
         let start = Instant::now();
-        let result = crate::heston::price_heston_call(s, k, v0, r, kappa, theta, sigma_v, rho, tau, 0.0, true);
+        let result = crate::heston::price_heston_call(
+            s, k, v0, r, kappa, theta, sigma_v, rho, tau, 0.0, true,
+        );
         let duration = start.elapsed();
         GLOBAL_MONITOR.record_operation("heston_call", duration);
         result
     }
-    
+
     /// Timed Greeks calculation
     pub fn calculate_bs_greeks_timed(
-        s: f64, k: f64, tau: f64, r: f64, sigma: f64, is_call: bool
+        s: f64,
+        k: f64,
+        tau: f64,
+        r: f64,
+        sigma: f64,
+        is_call: bool,
     ) -> PyResult<crate::greeks::Greeks> {
         let start = Instant::now();
         let result = crate::greeks::GreeksCalculator::calculate_bs_analytical_greeks(
-            s, k, tau, r, sigma, is_call
+            s, k, tau, r, sigma, is_call,
         );
         let duration = start.elapsed();
         GLOBAL_MONITOR.record_operation("bs_greeks", duration);
@@ -250,18 +259,18 @@ pub fn reset_all_metrics() -> PyResult<()> {
 #[pyfunction]
 pub fn run_performance_benchmark(
     operation_type: String,
-    iterations: usize
+    iterations: usize,
 ) -> PyResult<PerformanceMetrics> {
     // Clear existing metrics
     GLOBAL_MONITOR.clear_metrics(&operation_type);
-    
+
     // Standard test parameters
     let s = 100.0;
     let k = 100.0;
     let tau = 0.25;
     let r = 0.05;
     let sigma = 0.2;
-    
+
     // Run benchmark based on operation type
     match operation_type.as_str() {
         "bs_call" => {
@@ -287,7 +296,7 @@ pub fn run_performance_benchmark(
             let rho = -0.7;
             for _ in 0..iterations {
                 let _ = TimedPricingEngine::price_heston_call_timed(
-                    s, k, v0, r, kappa, theta, sigma_v, rho, tau
+                    s, k, v0, r, kappa, theta, sigma_v, rho, tau,
                 )?;
             }
         }
@@ -297,17 +306,17 @@ pub fn run_performance_benchmark(
             }
         }
         _ => {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-                format!("Unknown operation type: {}", operation_type)
-            ));
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                "Unknown operation type: {}",
+                operation_type
+            )));
         }
     }
-    
+
     // Return metrics
-    GLOBAL_MONITOR.get_metrics(&operation_type)
-        .ok_or_else(|| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(
-            "Failed to collect benchmark metrics"
-        ))
+    GLOBAL_MONITOR.get_metrics(&operation_type).ok_or_else(|| {
+        PyErr::new::<pyo3::exceptions::PyRuntimeError, _>("Failed to collect benchmark metrics")
+    })
 }
 
 #[cfg(test)]
@@ -319,29 +328,29 @@ mod tests {
     #[test]
     fn test_performance_monitor() {
         let monitor = PerformanceMonitor::new();
-        
+
         // Record some operations
         monitor.record_operation("test_op", Duration::from_millis(10));
         monitor.record_operation("test_op", Duration::from_millis(20));
         monitor.record_operation("test_op", Duration::from_millis(15));
-        
+
         // Get metrics
         let metrics = monitor.get_metrics("test_op").unwrap();
         assert_eq!(metrics.operation_count, 3);
         assert!(metrics.average_time_ms > 0.0);
         assert!(metrics.throughput_ops_per_sec > 0.0);
-        
+
         // Clear metrics
         monitor.clear_metrics("test_op");
         assert!(monitor.get_metrics("test_op").is_none());
     }
-    
+
     #[test]
     fn test_timed_pricing_engine() {
         // Test timed Black-Scholes pricing
         let result = TimedPricingEngine::price_call_timed(100.0, 100.0, 0.25, 0.05, 0.2);
         assert!(result.is_ok());
-        
+
         // Check that metrics were recorded
         let metrics = GLOBAL_MONITOR.get_metrics("bs_call");
         assert!(metrics.is_some());

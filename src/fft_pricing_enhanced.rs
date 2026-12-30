@@ -1,15 +1,15 @@
 use pyo3::prelude::*;
-use rustfft::{FftPlanner, num_complex::Complex};
+use rustfft::{num_complex::Complex, FftPlanner};
 use std::f64::consts::PI;
 
 /// FFT Parameter optimization structure
 #[derive(Debug, Clone)]
 pub struct FFTParameters {
-    pub alpha: f64,      // Damping factor
-    pub n: usize,        // Grid points (power of 2)
-    pub delta_v: f64,    // Frequency step
-    pub delta_k: f64,    // Log-strike step
-    pub k_min: f64,      // Minimum log-strike
+    pub alpha: f64,   // Damping factor
+    pub n: usize,     // Grid points (power of 2)
+    pub delta_v: f64, // Frequency step
+    pub delta_k: f64, // Log-strike step
+    pub k_min: f64,   // Minimum log-strike
 }
 
 /// FFT Parameter optimization errors
@@ -34,22 +34,17 @@ impl std::error::Error for FFTError {}
 
 impl FFTParameters {
     /// Optimize FFT parameters for stability based on option characteristics
-    pub fn optimize_for_stability(
-        s: f64, 
-        k: f64, 
-        tau: f64, 
-        sigma: f64
-    ) -> Result<Self, FFTError> {
+    pub fn optimize_for_stability(s: f64, k: f64, tau: f64, sigma: f64) -> Result<Self, FFTError> {
         // Validate input parameters
         if s <= 0.0 || k <= 0.0 || tau <= 0.0 || sigma <= 0.0 {
             return Err(FFTError::InvalidParameters(
-                "All parameters must be positive".to_string()
+                "All parameters must be positive".to_string(),
             ));
         }
-        
+
         if sigma > 2.0 {
             return Err(FFTError::InvalidParameters(
-                "Volatility too high for stable FFT computation".to_string()
+                "Volatility too high for stable FFT computation".to_string(),
             ));
         }
 
@@ -91,7 +86,7 @@ impl FFTParameters {
 
         // Validate the optimized parameters
         params.validate()?;
-        
+
         Ok(params)
     }
 
@@ -100,7 +95,7 @@ impl FFTParameters {
         // Check if n is a power of 2
         if !self.n.is_power_of_two() {
             return Err(FFTError::InvalidParameters(
-                "Grid size n must be a power of 2".to_string()
+                "Grid size n must be a power of 2".to_string(),
             ));
         }
 
@@ -108,20 +103,20 @@ impl FFTParameters {
         let expected_delta_k = 2.0 * PI / (self.n as f64 * self.delta_v);
         if (self.delta_k - expected_delta_k).abs() > 1e-10 {
             return Err(FFTError::InvalidParameters(
-                "Parameter relationship delta_k = 2π/(n*delta_v) not satisfied".to_string()
+                "Parameter relationship delta_k = 2π/(n*delta_v) not satisfied".to_string(),
             ));
         }
 
         // Check for potential numerical overflow conditions
         if self.alpha < 0.5 || self.alpha > 3.0 {
             return Err(FFTError::NumericalInstability(
-                "Alpha parameter outside stable range [0.5, 3.0]".to_string()
+                "Alpha parameter outside stable range [0.5, 3.0]".to_string(),
             ));
         }
 
         if self.delta_v < 1e-4 || self.delta_v > 0.1 {
             return Err(FFTError::NumericalInstability(
-                "Delta_v parameter outside stable range [0.0001, 0.1]".to_string()
+                "Delta_v parameter outside stable range [0.0001, 0.1]".to_string(),
             ));
         }
 
@@ -138,17 +133,18 @@ fn bs_log_cf_enhanced(
     tau: f64,
 ) -> Result<Complex<f64>, FFTError> {
     let mu = s.ln() + (r - 0.5 * sigma * sigma) * tau;
-    
+
     // Check for potential overflow in the exponent
     let exponent = Complex::new(0.0, 1.0) * u * mu - 0.5 * sigma * sigma * tau * u * u;
-    
+
     // Check if the real part of the exponent is too large
     if exponent.re > 700.0 {
-        return Err(FFTError::NumericalInstability(
-            format!("Characteristic function exponent too large: {}", exponent.re)
-        ));
+        return Err(FFTError::NumericalInstability(format!(
+            "Characteristic function exponent too large: {}",
+            exponent.re
+        )));
     }
-    
+
     Ok(exponent.exp())
 }
 
@@ -176,9 +172,11 @@ fn psi_carr_madan_enhanced(
 
     // Check for near-zero denominator
     if denom.norm() < 1e-15 {
-        return Err(FFTError::NumericalInstability(
-            format!("Denominator too small at v={}: {}", v, denom.norm())
-        ));
+        return Err(FFTError::NumericalInstability(format!(
+            "Denominator too small at v={}: {}",
+            v,
+            denom.norm()
+        )));
     }
 
     Ok(discount * cf / denom)
@@ -200,8 +198,19 @@ pub fn price_call_fft_optimized(
         .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
 
     // Call the enhanced FFT pricing function
-    price_call_fft_enhanced(s, k, params.k_min, params.delta_v, params.delta_k,
-                           params.n, tau, r, sigma, params.alpha, q)
+    price_call_fft_enhanced(
+        s,
+        k,
+        params.k_min,
+        params.delta_v,
+        params.delta_k,
+        params.n,
+        tau,
+        r,
+        sigma,
+        params.alpha,
+        q,
+    )
 }
 
 /// Enhanced FFT‐based Carr–Madan pricing for European calls with stability checks
@@ -229,8 +238,9 @@ pub fn price_call_fft_enhanced(
         delta_k,
         k_min,
     };
-    
-    params.validate()
+
+    params
+        .validate()
         .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
 
     // Only one strike is priced, so shift the user's log-strike grid (keeping
@@ -239,9 +249,10 @@ pub fn price_call_fft_enhanced(
     let target_k = k.ln();
     let j_target_f = ((target_k - k_min) / delta_k).round();
     if !(0.0..n as f64).contains(&j_target_f) {
-        return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-            format!("Target strike {} outside grid range", k)
-        ));
+        return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+            "Target strike {} outside grid range",
+            k
+        )));
     }
     let j_target = j_target_f as usize;
     let k_min = target_k - j_target as f64 * delta_k;
@@ -280,7 +291,7 @@ pub fn price_call_fft_enhanced(
     // Validate the result
     if price.is_nan() || price.is_infinite() {
         return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-            "FFT calculation resulted in invalid price"
+            "FFT calculation resulted in invalid price",
         ));
     }
 
@@ -304,7 +315,7 @@ pub fn price_put_fft_optimized(
     // Put–call parity with dividends: P = C − S e^{−qτ} + K e^{−rτ}
     let discount = (-r * tau).exp();
     let put_price = call_price - s * (-q * tau).exp() + k * discount;
-    
+
     // Return non-negative price
     Ok(put_price.max(0.0))
 }
@@ -326,12 +337,13 @@ pub fn price_put_fft_enhanced(
     alpha: f64,
     q: f64,
 ) -> PyResult<f64> {
-    let call_price = price_call_fft_enhanced(s, k, k_min, delta_v, delta_k, n, tau, r, sigma, alpha, q)?;
+    let call_price =
+        price_call_fft_enhanced(s, k, k_min, delta_v, delta_k, n, tau, r, sigma, alpha, q)?;
 
     // Put–call parity with dividends: P = C − S e^{−qτ} + K e^{−rτ}
     let discount = (-r * tau).exp();
     let put_price = call_price - s * (-q * tau).exp() + k * discount;
-    
+
     Ok(put_price.max(0.0))
 }
 
@@ -343,11 +355,11 @@ mod tests {
     #[test]
     fn test_parameter_optimization() {
         let params = FFTParameters::optimize_for_stability(100.0, 100.0, 1.0, 0.2).unwrap();
-        
+
         assert!(params.alpha >= 0.5 && params.alpha <= 3.0);
         assert!(params.n.is_power_of_two());
         assert!(params.delta_v > 0.0);
-        
+
         // Test parameter relationship
         let expected_delta_k = 2.0 * PI / (params.n as f64 * params.delta_v);
         assert_relative_eq!(params.delta_k, expected_delta_k, epsilon = 1e-10);
@@ -362,13 +374,13 @@ mod tests {
             delta_k: 2.0 * PI / (4096.0 * 0.01),
             k_min: 4.0,
         };
-        
+
         assert!(params.validate().is_ok());
-        
+
         // Test invalid n (not power of 2)
         params.n = 4095;
         assert!(params.validate().is_err());
-        
+
         // Test invalid alpha
         params.n = 4096;
         params.alpha = 0.1;
@@ -380,7 +392,7 @@ mod tests {
         let u = Complex::new(1.0, -2.0);
         let result = bs_log_cf_enhanced(u, 100.0, 0.05, 0.2, 1.0);
         assert!(result.is_ok());
-        
+
         let cf = result.unwrap();
         assert!(cf.norm() > 0.0);
         assert!(!cf.re.is_nan());

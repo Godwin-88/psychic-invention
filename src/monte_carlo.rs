@@ -37,14 +37,21 @@ pub fn price_european_mc(
     let pairs = sims.div_ceil(2).max(1);
     let drift = (r - q - 0.5 * sigma * sigma) * tau;
     let vol = sigma * tau.sqrt();
-    let payoff = |st: f64| if is_call { (st - k).max(0.0) } else { (k - st).max(0.0) };
+    let payoff = |st: f64| {
+        if is_call {
+            (st - k).max(0.0)
+        } else {
+            (k - st).max(0.0)
+        }
+    };
 
     let n_chunks = pairs.div_ceil(CHUNK);
     let (sum, sum_sq) = (0..n_chunks)
         .into_par_iter()
         .map(|c| {
             // SplitMix-style stream separation per chunk.
-            let mut rng = StdRng::seed_from_u64(seed ^ (c as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let mut rng =
+                StdRng::seed_from_u64(seed ^ (c as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let n = CHUNK.min(pairs - c * CHUNK);
             let mut acc = 0.0;
             let mut acc_sq = 0.0;
@@ -62,7 +69,11 @@ pub fn price_european_mc(
 
     let n = pairs as f64;
     let mean = sum / n;
-    let var = if pairs > 1 { (sum_sq - n * mean * mean).max(0.0) / (n - 1.0) } else { 0.0 };
+    let var = if pairs > 1 {
+        (sum_sq - n * mean * mean).max(0.0) / (n - 1.0)
+    } else {
+        0.0
+    };
     let df = (-r * tau).exp();
     McResult {
         price: df * mean,
@@ -103,7 +114,9 @@ pub fn price_call_mc(
 ) -> PyResult<f64> {
     validate(s, k, tau, r, sigma, q, sims)?;
     let seed = resolve_seed(seed);
-    Ok(py.allow_threads(|| price_european_mc(s, k, tau, r, sigma, q, sims, true, seed)).price)
+    Ok(py
+        .allow_threads(|| price_european_mc(s, k, tau, r, sigma, q, sims, true, seed))
+        .price)
 }
 
 /// Monte Carlo price of a European put, simulated directly (not via parity,
@@ -124,7 +137,9 @@ pub fn price_put_mc(
 ) -> PyResult<f64> {
     validate(s, k, tau, r, sigma, q, sims)?;
     let seed = resolve_seed(seed);
-    Ok(py.allow_threads(|| price_european_mc(s, k, tau, r, sigma, q, sims, false, seed)).price)
+    Ok(py
+        .allow_threads(|| price_european_mc(s, k, tau, r, sigma, q, sims, false, seed))
+        .price)
 }
 
 /// Monte Carlo price with its standard error: returns (price, std_error, paths).
@@ -172,7 +187,12 @@ mod tests {
                 price_put_internal(100.0, k, 1.0, 0.05, 0.2)
             };
             assert!(res.std_error > 0.0);
-            assert!((res.price - bs).abs() < 4.0 * res.std_error, "K={k}: {} vs {bs} (se {})", res.price, res.std_error);
+            assert!(
+                (res.price - bs).abs() < 4.0 * res.std_error,
+                "K={k}: {} vs {bs} (se {})",
+                res.price,
+                res.std_error
+            );
         }
     }
 

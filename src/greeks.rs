@@ -24,9 +24,15 @@ pub struct Greeks {
 impl Greeks {
     #[new]
     pub fn new(delta: f64, gamma: f64, theta: f64, vega: f64, rho: f64) -> Self {
-        Greeks { delta, gamma, theta, vega, rho }
+        Greeks {
+            delta,
+            gamma,
+            theta,
+            vega,
+            rho,
+        }
     }
-    
+
     fn __repr__(&self) -> String {
         format!(
             "Greeks(delta={:.6}, gamma={:.6}, theta={:.6}, vega={:.6}, rho={:.6})",
@@ -59,8 +65,12 @@ pub struct GreeksCalculator;
 impl GreeksCalculator {
     /// Calculate all Greeks using numerical finite difference method
     pub fn calculate_numerical_greeks(
-        s: f64, k: f64, tau: f64, r: f64, sigma: f64,
-        price_fn: impl Fn(f64, f64, f64, f64, f64) -> Result<f64, PyErr>
+        s: f64,
+        k: f64,
+        tau: f64,
+        r: f64,
+        sigma: f64,
+        price_fn: impl Fn(f64, f64, f64, f64, f64) -> Result<f64, PyErr>,
     ) -> PyResult<Greeks> {
         // 0.5% relative bumps: robust for pricers with ~1e-8 numerical noise
         // (FFT, Heston quadrature).
@@ -71,25 +81,30 @@ impl GreeksCalculator {
     /// bump (≈1e-4) only for pricers accurate to machine precision (closed-form
     /// Black–Scholes); noisy pricers need larger bumps to keep gamma stable.
     pub fn calculate_numerical_greeks_with_bump(
-        s: f64, k: f64, tau: f64, r: f64, sigma: f64, bump: f64,
-        price_fn: impl Fn(f64, f64, f64, f64, f64) -> Result<f64, PyErr>
+        s: f64,
+        k: f64,
+        tau: f64,
+        r: f64,
+        sigma: f64,
+        bump: f64,
+        price_fn: impl Fn(f64, f64, f64, f64, f64) -> Result<f64, PyErr>,
     ) -> PyResult<Greeks> {
         let ds = s * bump;
         let dt = tau * bump;
         let dsigma = sigma * bump;
         let dr = 0.01 * bump; // 0.5% bump ⇒ 0.5 bp
-        
+
         // Base price
         let price_base = price_fn(s, k, tau, r, sigma)?;
-        
+
         // Delta: ∂V/∂S (central difference)
         let price_up = price_fn(s + ds, k, tau, r, sigma)?;
         let price_down = price_fn(s - ds, k, tau, r, sigma)?;
         let delta = (price_up - price_down) / (2.0 * ds);
-        
+
         // Gamma: ∂²V/∂S² (second derivative)
         let gamma = (price_up - 2.0 * price_base + price_down) / (ds * ds);
-        
+
         // Theta: ∂V/∂t = −∂V/∂τ (one-sided towards expiry), per calendar day
         let dt = dt.min(tau * 0.5);
         let price_theta = price_fn(s, k, tau - dt, r, sigma)?;
@@ -107,18 +122,29 @@ impl GreeksCalculator {
 
         Ok(Greeks::new(delta, gamma, theta, vega, rho))
     }
-    
+
     /// Calculate Black-Scholes Greeks analytically for improved accuracy and speed
     #[inline]
     pub fn calculate_bs_analytical_greeks(
-        s: f64, k: f64, tau: f64, r: f64, sigma: f64, is_call: bool
+        s: f64,
+        k: f64,
+        tau: f64,
+        r: f64,
+        sigma: f64,
+        is_call: bool,
     ) -> PyResult<Greeks> {
         Self::calculate_bs_analytical_greeks_q(s, k, tau, r, sigma, 0.0, is_call)
     }
 
     /// Black–Scholes–Merton Greeks with continuous dividend yield `q`.
     pub fn calculate_bs_analytical_greeks_q(
-        s: f64, k: f64, tau: f64, r: f64, sigma: f64, q: f64, is_call: bool
+        s: f64,
+        k: f64,
+        tau: f64,
+        r: f64,
+        sigma: f64,
+        q: f64,
+        is_call: bool,
     ) -> PyResult<Greeks> {
         crate::black_scholes::validate_inputs(s, k, tau, r, sigma, q)?;
         let sqrt_tau = tau.sqrt();
@@ -132,7 +158,11 @@ impl GreeksCalculator {
         let df_r = (-r * tau).exp();
         let df_q = (-q * tau).exp();
 
-        let delta = if is_call { df_q * n_d1 } else { df_q * (n_d1 - 1.0) };
+        let delta = if is_call {
+            df_q * n_d1
+        } else {
+            df_q * (n_d1 - 1.0)
+        };
         let gamma = df_q * phi_d1 / (s * sigma_sqrt_tau);
 
         let decay = -(s * df_q * phi_d1 * sigma) / (2.0 * sqrt_tau);
@@ -160,45 +190,61 @@ impl GreeksCalculator {
         tau: f64,
         r: f64,
         sigma: f64,
-        is_call: bool
+        is_call: bool,
     ) -> Vec<Greeks> {
         // Pre-compute common terms once for all strikes
         let sqrt_tau = tau.sqrt();
         let r_plus_half_sigma_sq_tau = (r + 0.5 * sigma * sigma) * tau;
         let discount = (-r * tau).exp();
         let log_s = s.ln();
-        
+
         // Use parallel processing for large batches
         if strikes.len() > 50 {
-            strikes.par_iter()
+            strikes
+                .par_iter()
                 .map(|&k| {
                     if k <= 0.0 {
                         Greeks::new(0.0, 0.0, 0.0, 0.0, 0.0)
                     } else {
                         Self::calculate_single_bs_greeks_optimized(
-                            s, k, log_s, sqrt_tau, sigma, r,
-                            r_plus_half_sigma_sq_tau, discount, is_call
+                            s,
+                            k,
+                            log_s,
+                            sqrt_tau,
+                            sigma,
+                            r,
+                            r_plus_half_sigma_sq_tau,
+                            discount,
+                            is_call,
                         )
                     }
                 })
                 .collect()
         } else {
             // Sequential processing for small batches
-            strikes.iter()
+            strikes
+                .iter()
                 .map(|&k| {
                     if k <= 0.0 {
                         Greeks::new(0.0, 0.0, 0.0, 0.0, 0.0)
                     } else {
                         Self::calculate_single_bs_greeks_optimized(
-                            s, k, log_s, sqrt_tau, sigma, r,
-                            r_plus_half_sigma_sq_tau, discount, is_call
+                            s,
+                            k,
+                            log_s,
+                            sqrt_tau,
+                            sigma,
+                            r,
+                            r_plus_half_sigma_sq_tau,
+                            discount,
+                            is_call,
                         )
                     }
                 })
                 .collect()
         }
     }
-    
+
     /// Optimized single Greeks calculation with pre-computed terms
     #[inline]
     #[allow(clippy::too_many_arguments)]
@@ -211,7 +257,7 @@ impl GreeksCalculator {
         r: f64,
         r_plus_half_sigma_sq_tau: f64,
         discount: f64,
-        is_call: bool
+        is_call: bool,
     ) -> Greeks {
         let tau = sqrt_tau * sqrt_tau;
         let sigma_sqrt_tau = sigma * sqrt_tau;
@@ -249,7 +295,12 @@ impl GreeksCalculator {
 #[pyfunction]
 #[pyo3(signature = (s, k, tau, r, sigma, q=0.0))]
 pub fn calculate_bs_call_greeks(
-    s: f64, k: f64, tau: f64, r: f64, sigma: f64, q: f64
+    s: f64,
+    k: f64,
+    tau: f64,
+    r: f64,
+    sigma: f64,
+    q: f64,
 ) -> PyResult<Greeks> {
     GreeksCalculator::calculate_bs_analytical_greeks_q(s, k, tau, r, sigma, q, true)
 }
@@ -257,7 +308,12 @@ pub fn calculate_bs_call_greeks(
 #[pyfunction]
 #[pyo3(signature = (s, k, tau, r, sigma, q=0.0))]
 pub fn calculate_bs_put_greeks(
-    s: f64, k: f64, tau: f64, r: f64, sigma: f64, q: f64
+    s: f64,
+    k: f64,
+    tau: f64,
+    r: f64,
+    sigma: f64,
+    q: f64,
 ) -> PyResult<Greeks> {
     GreeksCalculator::calculate_bs_analytical_greeks_q(s, k, tau, r, sigma, q, false)
 }
@@ -269,9 +325,11 @@ pub fn calculate_bs_call_greeks_batch(
     strikes: Vec<f64>,
     tau: f64,
     r: f64,
-    sigma: f64
+    sigma: f64,
 ) -> PyResult<Vec<Greeks>> {
-    Ok(GreeksCalculator::calculate_bs_greeks_batch(s, &strikes, tau, r, sigma, true))
+    Ok(GreeksCalculator::calculate_bs_greeks_batch(
+        s, &strikes, tau, r, sigma, true,
+    ))
 }
 
 /// Batch Greeks calculation for puts
@@ -281,15 +339,22 @@ pub fn calculate_bs_put_greeks_batch(
     strikes: Vec<f64>,
     tau: f64,
     r: f64,
-    sigma: f64
+    sigma: f64,
 ) -> PyResult<Vec<Greeks>> {
-    Ok(GreeksCalculator::calculate_bs_greeks_batch(s, &strikes, tau, r, sigma, false))
+    Ok(GreeksCalculator::calculate_bs_greeks_batch(
+        s, &strikes, tau, r, sigma, false,
+    ))
 }
 
 #[pyfunction]
 #[pyo3(signature = (s, k, tau, r, sigma, q=0.0))]
 pub fn calculate_numerical_call_greeks(
-    s: f64, k: f64, tau: f64, r: f64, sigma: f64, q: f64
+    s: f64,
+    k: f64,
+    tau: f64,
+    r: f64,
+    sigma: f64,
+    q: f64,
 ) -> PyResult<Greeks> {
     use crate::black_scholes::price_call;
     let f = |s, k, tau, r, sigma| price_call(s, k, tau, r, sigma, q);
@@ -299,7 +364,12 @@ pub fn calculate_numerical_call_greeks(
 #[pyfunction]
 #[pyo3(signature = (s, k, tau, r, sigma, q=0.0))]
 pub fn calculate_numerical_put_greeks(
-    s: f64, k: f64, tau: f64, r: f64, sigma: f64, q: f64
+    s: f64,
+    k: f64,
+    tau: f64,
+    r: f64,
+    sigma: f64,
+    q: f64,
 ) -> PyResult<Greeks> {
     use crate::black_scholes::price_put;
     let f = |s, k, tau, r, sigma| price_put(s, k, tau, r, sigma, q);
@@ -310,7 +380,12 @@ pub fn calculate_numerical_put_greeks(
 #[pyfunction]
 #[pyo3(signature = (s, k, tau, r, sigma, q=0.0))]
 pub fn calculate_fft_call_greeks(
-    s: f64, k: f64, tau: f64, r: f64, sigma: f64, q: f64
+    s: f64,
+    k: f64,
+    tau: f64,
+    r: f64,
+    sigma: f64,
+    q: f64,
 ) -> PyResult<Greeks> {
     use crate::fft_pricing_enhanced::price_call_fft_optimized;
     let f = |s, k, tau, r, sigma| price_call_fft_optimized(s, k, tau, r, sigma, q);
@@ -320,7 +395,12 @@ pub fn calculate_fft_call_greeks(
 #[pyfunction]
 #[pyo3(signature = (s, k, tau, r, sigma, q=0.0))]
 pub fn calculate_fft_put_greeks(
-    s: f64, k: f64, tau: f64, r: f64, sigma: f64, q: f64
+    s: f64,
+    k: f64,
+    tau: f64,
+    r: f64,
+    sigma: f64,
+    q: f64,
 ) -> PyResult<Greeks> {
     use crate::fft_pricing_enhanced::price_put_fft_optimized;
     let f = |s, k, tau, r, sigma| price_put_fft_optimized(s, k, tau, r, sigma, q);
@@ -332,13 +412,34 @@ pub fn calculate_fft_put_greeks(
 #[pyo3(signature = (s, k, tau, r, v0, theta, kappa, sigma_v, rho, q=0.0))]
 #[allow(clippy::too_many_arguments)]
 pub fn calculate_heston_call_greeks(
-    s: f64, k: f64, tau: f64, r: f64, v0: f64, theta: f64, kappa: f64, sigma_v: f64, rho: f64, q: f64
+    s: f64,
+    k: f64,
+    tau: f64,
+    r: f64,
+    v0: f64,
+    theta: f64,
+    kappa: f64,
+    sigma_v: f64,
+    rho: f64,
+    q: f64,
 ) -> PyResult<Greeks> {
     use crate::heston::price_heston_call;
     // Vega is taken with respect to the instantaneous volatility √v0:
     // the bumped σ maps back to v0 = σ².
     let price_fn = |s: f64, k: f64, tau: f64, r: f64, sigma: f64| -> Result<f64, PyErr> {
-        price_heston_call(s, k, sigma * sigma, r, kappa, theta, sigma_v, rho, tau, q, true)
+        price_heston_call(
+            s,
+            k,
+            sigma * sigma,
+            r,
+            kappa,
+            theta,
+            sigma_v,
+            rho,
+            tau,
+            q,
+            true,
+        )
     };
     GreeksCalculator::calculate_numerical_greeks(s, k, tau, r, v0.sqrt(), price_fn)
 }
@@ -347,13 +448,34 @@ pub fn calculate_heston_call_greeks(
 #[pyo3(signature = (s, k, tau, r, v0, theta, kappa, sigma_v, rho, q=0.0))]
 #[allow(clippy::too_many_arguments)]
 pub fn calculate_heston_put_greeks(
-    s: f64, k: f64, tau: f64, r: f64, v0: f64, theta: f64, kappa: f64, sigma_v: f64, rho: f64, q: f64
+    s: f64,
+    k: f64,
+    tau: f64,
+    r: f64,
+    v0: f64,
+    theta: f64,
+    kappa: f64,
+    sigma_v: f64,
+    rho: f64,
+    q: f64,
 ) -> PyResult<Greeks> {
     use crate::heston::price_heston_put;
     // Vega is taken with respect to the instantaneous volatility √v0:
     // the bumped σ maps back to v0 = σ².
     let price_fn = |s: f64, k: f64, tau: f64, r: f64, sigma: f64| -> Result<f64, PyErr> {
-        price_heston_put(s, k, sigma * sigma, r, kappa, theta, sigma_v, rho, tau, q, true)
+        price_heston_put(
+            s,
+            k,
+            sigma * sigma,
+            r,
+            kappa,
+            theta,
+            sigma_v,
+            rho,
+            tau,
+            q,
+            true,
+        )
     };
     GreeksCalculator::calculate_numerical_greeks(s, k, tau, r, v0.sqrt(), price_fn)
 }
@@ -370,16 +492,19 @@ mod tests {
         let tau = 1.0;
         let r = 0.05;
         let sigma = 0.2;
-        
+
         let greeks = calculate_bs_call_greeks(s, k, tau, r, sigma, 0.0).unwrap();
-        
+
         // Basic sanity checks
-        assert!(greeks.delta > 0.0 && greeks.delta < 1.0, "Call delta should be between 0 and 1");
+        assert!(
+            greeks.delta > 0.0 && greeks.delta < 1.0,
+            "Call delta should be between 0 and 1"
+        );
         assert!(greeks.gamma > 0.0, "Gamma should be positive");
         assert!(greeks.vega > 0.0, "Vega should be positive");
         assert!(greeks.rho > 0.0, "Call rho should be positive");
     }
-    
+
     #[test]
     fn test_numerical_vs_analytical_consistency() {
         let s = 100.0;
@@ -387,10 +512,10 @@ mod tests {
         let tau = 1.0;
         let r = 0.05;
         let sigma = 0.2;
-        
+
         let analytical = calculate_bs_call_greeks(s, k, tau, r, sigma, 0.0).unwrap();
         let numerical = calculate_numerical_call_greeks(s, k, tau, r, sigma, 0.0).unwrap();
-        
+
         // Should be close but not exact due to finite difference approximation
         assert_relative_eq!(analytical.delta, numerical.delta, epsilon = 0.01);
         assert_relative_eq!(analytical.gamma, numerical.gamma, epsilon = 0.05);

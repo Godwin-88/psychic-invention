@@ -11,7 +11,11 @@ fn peizer_pratt(z: f64, n: f64) -> f64 {
     let denom = n + 1.0 / 3.0 + 0.1 / (n + 1.0);
     let x = z / denom;
     let root = (0.25 - 0.25 * (-(x * x) * (n + 1.0 / 6.0)).exp()).sqrt();
-    if z >= 0.0 { 0.5 + root } else { 0.5 - root }
+    if z >= 0.0 {
+        0.5 + root
+    } else {
+        0.5 - root
+    }
 }
 
 /// Price, delta and gamma of an American option.
@@ -35,7 +39,11 @@ pub fn price_american_lr(
     steps: usize,
 ) -> AmericanResult {
     // Leisen–Reimer requires an odd number of steps.
-    let n = if steps.is_multiple_of(2) { steps + 1 } else { steps };
+    let n = if steps.is_multiple_of(2) {
+        steps + 1
+    } else {
+        steps
+    };
     let nf = n as f64;
     let dt = tau / nf;
 
@@ -52,7 +60,13 @@ pub fn price_american_lr(
     let pu = disc * p;
     let pd = disc * (1.0 - p);
 
-    let payoff = |st: f64| if is_call { (st - k).max(0.0) } else { (k - st).max(0.0) };
+    let payoff = |st: f64| {
+        if is_call {
+            (st - k).max(0.0)
+        } else {
+            (k - st).max(0.0)
+        }
+    };
 
     // Terminal values. Node j has j up-moves.
     let mut values: Vec<f64> = (0..=n)
@@ -105,7 +119,14 @@ pub fn price_american_lr(
 /// a converged value of ≈4.4867).
 #[allow(clippy::too_many_arguments)]
 pub fn price_american(
-    s: f64, k: f64, tau: f64, r: f64, sigma: f64, q: f64, is_call: bool, steps: usize,
+    s: f64,
+    k: f64,
+    tau: f64,
+    r: f64,
+    sigma: f64,
+    q: f64,
+    is_call: bool,
+    steps: usize,
 ) -> AmericanResult {
     let coarse = price_american_lr(s, k, tau, r, sigma, q, is_call, steps);
     let fine = price_american_lr(s, k, tau, r, sigma, q, is_call, 2 * steps);
@@ -177,7 +198,12 @@ mod tests {
         let a = price_american(100.0, 110.0, 0.5, 0.05, 0.25, 0.0, false, 251);
         let b = price_american(100.0, 110.0, 0.5, 0.05, 0.25, 0.0, false, 1001);
         assert!(a.price >= eu);
-        assert!((a.price - b.price).abs() < 3e-4, "{} vs {}", a.price, b.price);
+        assert!(
+            (a.price - b.price).abs() < 3e-4,
+            "{} vs {}",
+            a.price,
+            b.price
+        );
     }
 
     #[test]
