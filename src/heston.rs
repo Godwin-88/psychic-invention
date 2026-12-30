@@ -1,6 +1,6 @@
-use num_complex::Complex;
 use pyo3::prelude::*;
 use pyo3::types::PyComplex;
+use num_complex::Complex;
 use std::f64::consts::PI;
 
 /// Heston model parameters validation error
@@ -14,13 +14,9 @@ pub enum HestonError {
 impl std::fmt::Display for HestonError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            HestonError::FellerConditionViolated => {
-                write!(f, "Feller condition violated: 2*kappa*theta <= xi^2")
-            }
+            HestonError::FellerConditionViolated => write!(f, "Feller condition violated: 2*kappa*theta <= xi^2"),
             HestonError::InvalidParameters => write!(f, "Invalid Heston parameters"),
-            HestonError::NumericalIntegrationFailed => {
-                write!(f, "Numerical integration failed to converge")
-            }
+            HestonError::NumericalIntegrationFailed => write!(f, "Numerical integration failed to converge"),
         }
     }
 }
@@ -37,13 +33,7 @@ pub fn validate_feller_condition(kappa: f64, theta: f64, xi: f64) -> Result<(), 
 }
 
 /// Validate the Heston parameter domain (positivity, |ρ| ≤ 1).
-pub fn validate_heston_domain(
-    v0: f64,
-    kappa: f64,
-    theta: f64,
-    xi: f64,
-    rho: f64,
-) -> Result<(), HestonError> {
+pub fn validate_heston_domain(v0: f64, kappa: f64, theta: f64, xi: f64, rho: f64) -> Result<(), HestonError> {
     if v0 <= 0.0 || kappa <= 0.0 || theta <= 0.0 || xi <= 0.0 || !(-1.0..=1.0).contains(&rho) {
         return Err(HestonError::InvalidParameters);
     }
@@ -51,13 +41,7 @@ pub fn validate_heston_domain(
 }
 
 /// Validate all Heston parameters, including the Feller condition.
-pub fn validate_heston_parameters(
-    v0: f64,
-    kappa: f64,
-    theta: f64,
-    xi: f64,
-    rho: f64,
-) -> Result<(), HestonError> {
+pub fn validate_heston_parameters(v0: f64, kappa: f64, theta: f64, xi: f64, rho: f64) -> Result<(), HestonError> {
     validate_heston_domain(v0, kappa, theta, xi, rho)?;
     validate_feller_condition(kappa, theta, xi)
 }
@@ -307,9 +291,7 @@ pub fn price_heston_call(
 ) -> PyResult<f64> {
     match price_heston_call_checked(s, k, v0, r, kappa, theta, xi, rho, tau, q, enforce_feller) {
         Ok(price) => Ok(price),
-        Err(e) => Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-            e.to_string(),
-        )),
+        Err(e) => Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string())),
     }
 }
 
@@ -342,21 +324,7 @@ pub fn price_heston_calls_batch(
         strikes
             .par_iter()
             .zip(expiries.par_iter())
-            .map(|(&k, &tau)| {
-                price_heston_call_checked(
-                    s,
-                    k,
-                    v0,
-                    r,
-                    kappa,
-                    theta,
-                    xi,
-                    rho,
-                    tau,
-                    q,
-                    enforce_feller,
-                )
-            })
+            .map(|(&k, &tau)| price_heston_call_checked(s, k, v0, r, kappa, theta, xi, rho, tau, q, enforce_feller))
             .collect()
     });
     out.map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
@@ -391,6 +359,7 @@ pub fn price_heston_put(
     Ok(p.max(0.0))
 }
 
+
 #[cfg(test)]
 mod small_vol_of_vol_tests {
     use super::*;
@@ -400,10 +369,8 @@ mod small_vol_of_vol_tests {
     #[test]
     fn heston_tends_to_black_scholes() {
         for xi in [1e-3, 1e-4, 1e-6] {
-            let h = price_heston_call_checked(
-                100.0, 100.0, 0.04, 0.03, 2.0, 0.04, xi, 0.0, 1.0, 0.01, false,
-            )
-            .unwrap();
+            let h = price_heston_call_checked(100.0, 100.0, 0.04, 0.03, 2.0, 0.04, xi, 0.0, 1.0, 0.01, false)
+                .unwrap();
             let bs = crate::black_scholes::price_call(100.0, 100.0, 1.0, 0.03, 0.2, 0.01).unwrap();
             assert!((h - bs).abs() < 1e-5, "xi {xi}: heston {h} bs {bs}");
         }
@@ -422,8 +389,7 @@ mod tests {
     fn heston_matches_reference_value() {
         // Standard benchmark: S=K=100, v0=θ=0.04, κ=2, ξ=0.3, ρ=−0.7, r=5%, τ=1
         // Reference ≈ 10.3942 (independent quadrature check).
-        let c = price_heston_call_impl(100.0, 100.0, 0.04, 0.05, 2.0, 0.04, 0.3, -0.7, 1.0, 0.0)
-            .unwrap();
+        let c = price_heston_call_impl(100.0, 100.0, 0.04, 0.05, 2.0, 0.04, 0.3, -0.7, 1.0, 0.0).unwrap();
         assert!((c - 10.3942).abs() < 1e-3, "got {c}");
     }
 
@@ -431,8 +397,7 @@ mod tests {
     fn heston_converges_to_black_scholes_as_vol_of_vol_vanishes() {
         // ξ → 0 with v0 = θ ⇒ constant variance ⇒ Black–Scholes with σ = √θ.
         for &k in &[80.0, 100.0, 120.0] {
-            let h = price_heston_call_impl(100.0, k, 0.04, 0.05, 2.0, 0.04, 0.01, 0.0, 1.0, 0.0)
-                .unwrap();
+            let h = price_heston_call_impl(100.0, k, 0.04, 0.05, 2.0, 0.04, 0.01, 0.0, 1.0, 0.0).unwrap();
             let bs = bs_call(100.0, k, 0.05, 0.2, 1.0);
             assert!((h - bs).abs() < 5e-3, "K={k}: heston {h} vs bs {bs}");
         }
@@ -440,39 +405,23 @@ mod tests {
 
     #[test]
     fn cf_at_minus_i_is_forward() {
-        let f = cf_heston_impl(
-            Complex::new(0.0, -1.0),
-            100.0,
-            0.04,
-            0.05,
-            2.0,
-            0.04,
-            0.3,
-            -0.7,
-            1.0,
-        );
+        let f = cf_heston_impl(Complex::new(0.0, -1.0), 100.0, 0.04, 0.05, 2.0, 0.04, 0.3, -0.7, 1.0);
         assert!((f.re - 100.0 * 0.05f64.exp()).abs() < 1e-8 && f.im.abs() < 1e-8);
     }
 
     #[test]
     fn heston_with_dividend_reduces_to_merton() {
         let q = 0.03;
-        let h =
-            price_heston_call_impl(100.0, 100.0, 0.04, 0.05, 2.0, 0.04, 0.01, 0.0, 1.0, q).unwrap();
+        let h = price_heston_call_impl(100.0, 100.0, 0.04, 0.05, 2.0, 0.04, 0.01, 0.0, 1.0, q).unwrap();
         let bs = bs_call(100.0 * (-q as f64).exp(), 100.0, 0.05, 0.2, 1.0);
         assert!((h - bs).abs() < 5e-3, "heston {h} vs merton {bs}");
     }
 
     #[test]
     fn heston_short_maturity_and_otm_are_sane() {
-        let c = price_heston_call_impl(100.0, 130.0, 0.04, 0.01, 1.5, 0.04, 0.3, -0.5, 0.05, 0.0)
-            .unwrap();
+        let c = price_heston_call_impl(100.0, 130.0, 0.04, 0.01, 1.5, 0.04, 0.3, -0.5, 0.05, 0.0).unwrap();
         assert!(c >= 0.0 && c < 0.5, "got {c}");
-        let c2 = price_heston_call_impl(100.0, 70.0, 0.04, 0.01, 1.5, 0.04, 0.3, -0.5, 0.05, 0.0)
-            .unwrap();
-        assert!(
-            (c2 - (100.0 - 70.0 * (-0.01f64 * 0.05).exp())).abs() < 0.05,
-            "got {c2}"
-        );
+        let c2 = price_heston_call_impl(100.0, 70.0, 0.04, 0.01, 1.5, 0.04, 0.3, -0.5, 0.05, 0.0).unwrap();
+        assert!((c2 - (100.0 - 70.0 * (-0.01f64 * 0.05).exp())).abs() < 0.05, "got {c2}");
     }
 }

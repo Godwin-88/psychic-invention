@@ -1,11 +1,17 @@
 use pyo3::prelude::*;
-use rustfft::{num_complex::Complex, FftPlanner};
+use rustfft::{FftPlanner, num_complex::Complex};
 use std::f64::consts::PI;
 
 /// Black–Scholes characteristic function of log S_T
-fn bs_log_cf(u: Complex<f64>, s: f64, r: f64, sigma: f64, tau: f64) -> Complex<f64> {
+fn bs_log_cf(
+    u: Complex<f64>,
+    s: f64,
+    r: f64,
+    sigma: f64,
+    tau: f64,
+) -> Complex<f64> {
     let mu = s.ln() + (r - 0.5 * sigma * sigma) * tau;
-
+    
     // φ(u) = exp(i*u*μ - 0.5*σ²*τ*u²)
     let exponent = Complex::new(0.0, 1.0) * u * mu - 0.5 * sigma * sigma * tau * u * u;
     exponent.exp()
@@ -13,7 +19,14 @@ fn bs_log_cf(u: Complex<f64>, s: f64, r: f64, sigma: f64, tau: f64) -> Complex<f
 
 /// Carr–Madan ψ(v) integrand for calls:
 /// ψ(v) = e^{-r τ} * φ(v - i(α+1)) / (α² + α - v² + i(2α+1)v)
-fn psi_carr_madan(v: f64, alpha: f64, s: f64, r: f64, sigma: f64, tau: f64) -> Complex<f64> {
+fn psi_carr_madan(
+    v: f64,
+    alpha: f64,
+    s: f64,
+    r: f64,
+    sigma: f64,
+    tau: f64,
+) -> Complex<f64> {
     let u = Complex::new(v, -(alpha + 1.0)); // v - i(α+1)
 
     let cf = bs_log_cf(u, s, r, sigma, tau);
@@ -31,14 +44,14 @@ fn psi_carr_madan(v: f64, alpha: f64, s: f64, r: f64, sigma: f64, tau: f64) -> C
 #[pyfunction]
 pub fn price_call_fft(
     s: f64,
-    k_min: f64,   // leftmost log-strike
-    delta_v: f64, // frequency step (η)
-    delta_k: f64, // log-strike step (λ), should satisfy λ = 2π / (n * η)
-    n: usize,     // number of grid points (power of 2)
+    k_min: f64,    // leftmost log-strike
+    delta_v: f64,  // frequency step (η)
+    delta_k: f64,  // log-strike step (λ), should satisfy λ = 2π / (n * η)
+    n: usize,      // number of grid points (power of 2)
     tau: f64,
     r: f64,
     sigma: f64,
-    alpha: f64, // damping factor
+    alpha: f64,    // damping factor
 ) -> PyResult<Vec<f64>> {
     // Optional sanity check (comment out if you don't want a panic on mismatch)
     // let implied_delta_k = 2.0 * PI / (n as f64 * delta_v);
