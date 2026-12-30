@@ -359,12 +359,46 @@ flowchart LR
 
 ## 🚀 Quick Start
 
-### Prerequisites
+### One command (Docker, Linux)
+
+Needs Docker Engine with the Compose v2 plugin, and the daemon running.
+
+```bash
+git clone https://github.com/Godwin-88/psychic-invention
+cd psychic-invention
+./start.sh
+```
+
+`start.sh` runs the whole stack in Docker and stops with the reason if a step fails:
+1. Checks Docker, Compose and the daemon.
+2. Creates `.env` on first run, with a generated Postgres password.
+3. Picks free host ports. If GraphAlpha or anything else holds a default port, the
+   next free one is used and saved to `.env`.
+4. Builds the images. The first build compiles the Rust engine (several minutes).
+5. Starts Redis, Postgres, the API and the frontend, and waits for each.
+6. Checks that the API serves the Rust engine, not the Python mock.
+
+Ports are published on `127.0.0.1` only. In development, write and admin
+endpoints are open when no keys are set.
+
+```bash
+./start.sh --with kb      # also Neo4j + the agent knowledge base (rebuilt when knowledge_base/import changes)
+./start.sh --with debug   # also Redis Commander
+./start.sh --rebuild      # after Rust, requirements or package.json changes (app/ and frontend/ hot-reload)
+./start.sh status         # containers, health
+./start.sh logs api       # follow one service
+./start.sh stop           # stop, keep data
+./start.sh reset          # delete all data volumes (asks first)
+```
+
+### On the host (development without Docker for the API)
+
+#### Prerequisites
 - Rust (latest stable)
 - Python 3.10+
 - Node.js 18+ (for frontend)
 
-### Installation
+#### Installation
 
 1. **Clone and setup environment:**
    ```bash

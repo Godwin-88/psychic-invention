@@ -583,7 +583,7 @@ MATCH (m:Menu {name: 'Volatility'})
 MERGE (c)-[:BELONGS_TO]->(m);
 
 MERGE (c:Concept {name: 'VIX Index'})
-  SET c.definition = 'CBOE Volatility Index; 30-day implied volatility from S&P 500 options; ''fear gauge''', c.category = 'volatility', c.difficulty = 'basic',
+  SET c.definition = 'CBOE Volatility Index; 30-day implied volatility from S&P 500 options; \'fear gauge\'', c.category = 'volatility', c.difficulty = 'basic',
       c.menu_context = 'Volatility', c.prerequisites = 'implied volatility;variance swap;market sentiment';
 MATCH (c:Concept {name: 'VIX Index'})
 MATCH (m:Menu {name: 'Volatility'})
