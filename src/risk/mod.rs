@@ -8,6 +8,7 @@ pub mod breakers;
 pub mod costs;
 pub mod gateway;
 pub mod hedge;
+pub mod hmm;
 pub mod open_orders;
 pub mod payoff;
 pub mod recon;
@@ -196,4 +197,63 @@ pub fn norm_ppf(p: f64) -> f64 {
 #[pyfunction]
 pub fn risk_default_limits_json() -> PyResult<String> {
     dump(&types::RiskLimits::default())
+}
+
+#[derive(serde::Deserialize)]
+struct RegimeData {
+    days: Vec<hmm::Day>,
+    laws: Vec<hmm::Law>,
+    floor: Vec<f64>,
+    states: usize,
+    #[serde(default)]
+    block: usize,
+    #[serde(default)]
+    seed: u64,
+}
+
+/// Fit a hidden Markov model with a given number of states. JSON in, JSON out.
+#[pyfunction]
+pub fn regime_fit_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let q: RegimeData = parse("regime data", request)?;
+    dump(&py.allow_threads(|| hmm::fit(&q.days, &q.laws, q.states, &q.floor, q.seed)).map_err(PyValueError::new_err)?)
+}
+
+/// How many states, up to `states`: the best score on blocks the fit had not seen, never more than BIC allows.
+#[pyfunction]
+pub fn regime_states_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let q: RegimeData = parse("regime data", request)?;
+    if !(1..=4).contains(&q.states) {
+        return Err(PyValueError::new_err("one to four states"));
+    }
+    dump(&py.allow_threads(|| hmm::choose(&q.days, &q.laws, &q.floor, q.states, q.block, q.seed)).map_err(PyValueError::new_err)?)
+}
+
+#[derive(serde::Deserialize)]
+struct RegimeFilter {
+    model: hmm::Model,
+    days: Vec<hmm::Day>,
+    /// Probabilities of the session before the first day; the start of the model without it.
+    #[serde(default)]
+    yesterday: Option<Vec<f64>>,
+}
+
+/// Probabilities of the states on each day, from the days up to it only. JSON in, JSON out.
+#[pyfunction]
+pub fn regime_filter_json(request: &str) -> PyResult<String> {
+    let q: RegimeFilter = parse("regime request", request)?;
+    q.model.check().map_err(PyValueError::new_err)?;
+    let k = q.model.start.len();
+    if q.days.iter().any(|d| d.len() != q.model.laws.len() || d.iter().flatten().any(|x| !x.is_finite())) {
+        return Err(PyValueError::new_err("each day needs one finite value or a gap for every feature"));
+    }
+    if q.yesterday.as_ref().is_some_and(|y| y.len() != k || y.iter().any(|x| !(0.0..=1.0).contains(x)) || (y.iter().sum::<f64>() - 1.0).abs() > 1e-6) {
+        return Err(PyValueError::new_err("yesterday's probabilities do not fit the model"));
+    }
+    let mut last = q.yesterday;
+    let out: Vec<Vec<f64>> = q.days.iter().map(|d| {
+        let p = q.model.step(last.as_deref(), d).0;
+        last = Some(p.clone());
+        p
+    }).collect();
+    dump(&out)
 }

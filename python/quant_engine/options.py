@@ -63,7 +63,7 @@ def assignment_dates(contract: Contract) -> List[float]:
 def check_chain(chain: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
     """`iv`, `iv_bid`, `iv_ask`, `greeks` and `problem` by symbol.
 
-    `chain`: spot, spot_slack, american, dividend_yield and expiries, each with tau, rate, dividends and rows
+    `chain`: spot, spot_slack, lag_s (seconds between the quotes, 0 for one moment), american, dividend_yield and expiries, each with tau, rate, dividends and rows
     (symbol, strike, right, bid, ask).
     """
     return json.loads(_core.option_check_chain_json(_dump(chain)))

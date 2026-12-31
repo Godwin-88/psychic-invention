@@ -12,6 +12,7 @@ pub mod greeks;
 pub mod performance_monitor;
 pub mod risk;
 pub mod alpha;
+pub mod vol;
 
 #[cfg(test)]
 mod fft_pricing_tests;
@@ -48,6 +49,17 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(quotes::option_check_chain_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_option_cost_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_min_eigenvalue, m)?)?;
+
+    // Volatility: forecast, cone, event, implied variance, surface; and the state of the market
+    m.add_function(wrap_pyfunction!(vol::vol_forecast_json, m)?)?;
+    m.add_function(wrap_pyfunction!(vol::vol_cone, m)?)?;
+    m.add_function(wrap_pyfunction!(vol::vol_event, m)?)?;
+    m.add_function(wrap_pyfunction!(vol::vol_index_json, m)?)?;
+    m.add_function(wrap_pyfunction!(vol::vol_surface_json, m)?)?;
+    m.add_function(wrap_pyfunction!(vol::vol_surface_at_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::regime_fit_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::regime_states_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::regime_filter_json, m)?)?;
 
     // American options (Leisen-Reimer binomial)
     m.add_function(wrap_pyfunction!(american::price_american_py, m)?)?;
