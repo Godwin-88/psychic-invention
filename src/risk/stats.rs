@@ -205,6 +205,62 @@ pub fn historical_var_es(
     Some((var, es))
 }
 
+/// ((historical VaR, ES), delta-normal VaR) of the whole book when some names have too
+/// short a history of their own.
+///
+/// Such a name takes the returns of a stand-in (SPY or its sector fund) scaled to
+/// `fallback_vol` a day. It is charged twice, moving with the book and independent
+/// of it (√(known² + Σ own²)), and the larger figure counts, so a name nobody knows can
+/// never offset, or lower, the risk of the names we do know.
+pub fn simulated_var(
+    delta: &BTreeMap<String, f64>,
+    gamma: &BTreeMap<String, f64>,
+    returns: &BTreeMap<String, Vec<f64>>,
+    proxies: &BTreeMap<String, Vec<f64>>,
+    fallback_vol: f64,
+    confidence: f64,
+) -> (Option<(f64, f64)>, f64) {
+    let scaled: BTreeMap<String, Vec<f64>> = proxies
+        .iter()
+        .filter_map(|(k, r)| {
+            let sd = sample_cov(r, r).sqrt();
+            (sd.is_finite() && sd > 0.0)
+                .then(|| (k.clone(), r.iter().map(|x| x * fallback_vol / sd).collect()))
+        })
+        .collect();
+    let mut joint = returns.clone();
+    joint.extend(scaled.clone());
+    let split = |m: &BTreeMap<String, f64>, own: bool| -> BTreeMap<String, f64> {
+        m.iter()
+            .filter(|(k, _)| scaled.contains_key(*k) == own)
+            .map(|(k, v)| (k.clone(), *v))
+            .collect()
+    };
+    let known = historical_var_es(
+        &split(delta, false),
+        &split(gamma, false),
+        returns,
+        confidence,
+    );
+    let together = historical_var_es(delta, gamma, &joint, confidence);
+    let mut own = (0.0, 0.0);
+    for name in scaled.keys() {
+        let one = |m: &BTreeMap<String, f64>| {
+            BTreeMap::from([(name.clone(), m.get(name).copied().unwrap_or(0.0))])
+        };
+        if let Some((v, e)) = historical_var_es(&one(delta), &one(gamma), &joint, confidence) {
+            own = (own.0 + v * v, own.1 + e * e);
+        }
+    }
+    let hs = known.map(|(v, e)| {
+        let apart = ((v * v + own.0).sqrt(), (e * e + own.1).sqrt());
+        together.map_or(apart, |t| (t.0.max(apart.0), t.1.max(apart.1)))
+    });
+    let parametric = delta_normal_var(delta, &joint, fallback_vol, confidence)
+        .max(delta_normal_var(delta, returns, fallback_vol, confidence));
+    (hs, parametric)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +341,28 @@ mod tests {
         let none = BTreeMap::new();
         let v = delta_normal_var(&e, &none, 0.02, 0.99);
         assert!((v - norm_ppf(0.99) * 0.02 * 1e6 * 2f64.sqrt()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_unknown_name_never_lowers_the_risk_of_the_known_book() {
+        let spy: Vec<f64> = (0..300)
+            .map(|i| 0.01 * ((i * 37 % 101) as f64 / 50.0 - 1.0))
+            .collect();
+        let returns = BTreeMap::from([("SPY".to_string(), spy.clone())]);
+        let proxies = BTreeMap::from([("NEW".to_string(), spy)]);
+        let g = BTreeMap::new();
+        let var = |new: f64| {
+            let d = BTreeMap::from([("SPY".to_string(), 1e5), ("NEW".to_string(), new)]);
+            let (hs, p) = simulated_var(&d, &g, &returns, &proxies, 0.03, 0.99);
+            (hs.unwrap().0, p)
+        };
+        let base = var(0.0);
+        for new in [100.0, -100.0, 20_000.0, -20_000.0] {
+            let v = var(new);
+            assert!(v.0 >= base.0 && v.1 >= base.1, "{new}: {v:?} vs {base:?}");
+        }
+        // Moving with the book, a long adds in full: 0.03/σ_SPY times its size.
+        assert!(var(20_000.0).0 > var(-20_000.0).0);
     }
 }
 

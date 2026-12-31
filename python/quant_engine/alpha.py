@@ -21,6 +21,7 @@ ch. 7 and 14, Sutton & Barto §2.5.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from quant_engine import _core
@@ -155,12 +156,89 @@ def promotion(request: Mapping[str, Any]) -> Dict[str, Any]:
     return _call(_core.alpha_promotion_json, dict(request))
 
 
+def rare_loss(returns: Sequence[float]) -> Dict[str, Any]:
+    """Whether a record has rare large losses, the loss it has not had yet, and its
+    mean profit with the loss tail fitted (None: no mean, or no fit)."""
+    return _call(_core.alpha_rare_loss_json, {"returns": [float(x) for x in returns]})
+
+
+def _num(x: Optional[float]) -> Optional[float]:
+    """A finite float, or None: JSON has no NaN, and the engine refuses a missing number."""
+    x = None if x is None else float(x)
+    return x if x is not None and math.isfinite(x) else None
+
+
+def evidence(
+    observations: Sequence[Mapping[str, Any]], as_of: int, half_life: float, horizon: int
+) -> Dict[str, Any]:
+    """What scored forecasts are worth once overlap and correlation are counted.
+
+    Each observation has session (trading-session number), ticker, x (score), y
+    (forward return) and optionally sigma (volatility over the horizon). Returns
+    `information` (IC) and `timing` (edge per unit of volatility, drift removed),
+    each with estimate, n_eff, n_obs, n_sessions and rho.
+    """
+    return _call(
+        _core.alpha_evidence_json,
+        {
+            "observations": [dict(o) for o in observations],
+            "as_of": int(as_of),
+            "half_life": float(half_life),
+            "horizon": int(horizon),
+        },
+    )
+
+
+def skill_weight(
+    ic: float, n: float, prior_ic: float = 0.0, prior_n: float = 625.0, min_prob: float = 0.95
+) -> Dict[str, Any]:
+    """Posterior IC, P(IC > 0) and the weight: 0 until P(IC > 0) >= `min_prob`."""
+    return _call(
+        _core.alpha_skill_weight_json,
+        {
+            "ic": float(ic),
+            "n": float(n),
+            "prior_ic": float(prior_ic),
+            "prior_n": float(prior_n),
+            "min_prob": float(min_prob),
+        },
+    )
+
+
+def edge(
+    n: float,
+    z_bar: float,
+    sigma: Optional[float],
+    cost: Optional[float],
+    tau: float,
+    kelly_multiplier: float = 0.5,
+    risk_weight: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Confidence, expected net edge and Kelly fraction of equity. Missing input: no bet."""
+    return _call(
+        _core.alpha_edge_json,
+        {
+            "n": _num(n),
+            "z_bar": _num(z_bar),
+            "sigma": _num(sigma),
+            "cost": _num(cost),
+            "tau": float(tau),
+            "kelly_multiplier": float(kelly_multiplier),
+            "risk_weight": None if risk_weight is None else float(risk_weight),
+        }
+    )
+
+
 __all__ = [
     "bin_of",
     "calibrate",
+    "edge",
+    "evidence",
+    "skill_weight",
     "calibration_metrics",
     "combine",
     "promotion",
+    "rare_loss",
     "purged_kfold",
     "sharpe",
     "skill_posterior",

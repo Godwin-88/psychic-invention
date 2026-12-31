@@ -7,9 +7,12 @@
 pub mod breakers;
 pub mod costs;
 pub mod gateway;
+pub mod hedge;
+pub mod payoff;
 pub mod recon;
 pub mod sizing;
 pub mod stats;
+pub mod topography;
 pub mod types;
 
 use pyo3::exceptions::PyValueError;
@@ -30,6 +33,32 @@ pub fn risk_evaluate_json(py: Python<'_>, request: &str) -> PyResult<String> {
     let req: types::EvaluateRequest = parse("risk request", request)?;
     let d = py.allow_threads(|| gateway::evaluate(&req));
     dump(&d)
+}
+
+/// Delta hedge per underlying, or of the whole book with one index. JSON in, JSON out.
+#[pyfunction]
+pub fn risk_hedge_json(request: &str) -> PyResult<String> {
+    dump(&hedge::hedge(&parse("hedge request", request)?))
+}
+
+/// Maximum profit, maximum loss and break-evens of an option structure. JSON in, JSON out.
+#[pyfunction]
+pub fn risk_payoff_json(request: &str) -> PyResult<String> {
+    let r: payoff::BoundsRequest = parse("payoff request", request)?;
+    dump(&payoff::bounds(&r).map_err(PyValueError::new_err)?)
+}
+
+/// Shares held after a very large rise or fall, by underlying. JSON in, JSON out.
+#[pyfunction]
+pub fn risk_extremes_json(request: &str) -> PyResult<String> {
+    #[derive(serde::Deserialize)]
+    struct Req {
+        holdings: Vec<types::Holding>,
+        quotes: std::collections::BTreeMap<String, types::Quote>,
+    }
+    let r: Req = parse("extremes request", request)?;
+    let book = r.holdings.iter().map(|h| (&h.instrument, h.quantity));
+    dump(&topography::extremes(book, &r.quotes))
 }
 
 /// Fractional-Kelly position size for a signal. JSON in, JSON out.

@@ -5,9 +5,12 @@
 
 pub mod calibration;
 pub mod combine;
+pub mod edge;
+pub mod evidence;
 pub mod promotion;
 pub mod selection;
 pub mod skill;
+pub mod tail;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -20,6 +23,21 @@ fn parse<T: serde::de::DeserializeOwned>(what: &str, s: &str) -> PyResult<T> {
 fn dump<T: serde::Serialize>(v: &T) -> PyResult<String> {
     serde_json::to_string(v)
         .map_err(|e| PyValueError::new_err(format!("cannot serialise result: {e}")))
+}
+
+/// {"returns": [...]} → {applies, imagined_loss, plug_in_mean} (see `tail`)
+#[pyfunction]
+pub fn alpha_rare_loss_json(request: &str) -> PyResult<String> {
+    #[derive(Deserialize)]
+    struct Req {
+        returns: Vec<f64>,
+    }
+    let r: Req = parse("rare-loss request", request)?;
+    dump(&serde_json::json!({
+        "applies": tail::rare_losses(&r.returns),
+        "imagined_loss": tail::imagined_loss(&r.returns, None),
+        "plug_in_mean": tail::plug_in_mean(&r.returns),
+    }))
 }
 
 /// {"components": [{source, score, weight}]} → Combined
@@ -175,4 +193,49 @@ pub fn alpha_purged_kfold_json(request: &str) -> PyResult<String> {
 pub fn alpha_promotion_json(request: &str) -> PyResult<String> {
     let r: promotion::PromotionRequest = parse("promotion request", request)?;
     dump(&promotion::decide(&r))
+}
+
+#[derive(Deserialize)]
+struct EvidenceReq {
+    observations: Vec<evidence::Obs>,
+    as_of: i64,
+    half_life: f64,
+    horizon: u32,
+}
+
+/// {"observations": [{session, ticker, x, y, sigma?}], as_of, half_life, horizon}
+/// → {"information": Evidence, "timing": Evidence}
+#[pyfunction]
+pub fn alpha_evidence_json(request: &str) -> PyResult<String> {
+    let r: EvidenceReq = parse("evidence request", request)?;
+    let info = evidence::information(&r.observations, r.as_of, r.half_life, r.horizon)
+        .map_err(PyValueError::new_err)?;
+    let timing = evidence::timing(&r.observations, r.as_of, r.half_life, r.horizon)
+        .map_err(PyValueError::new_err)?;
+    dump(&serde_json::json!({"information": info, "timing": timing}))
+}
+
+/// {"ic", "n", "prior_ic", "prior_n", "min_prob"} → SkillWeight
+#[pyfunction]
+pub fn alpha_skill_weight_json(request: &str) -> PyResult<String> {
+    #[derive(Deserialize)]
+    struct R {
+        ic: f64,
+        n: f64,
+        prior_ic: f64,
+        prior_n: f64,
+        min_prob: f64,
+    }
+    let r: R = parse("skill weight", request)?;
+    dump(
+        &edge::skill_weight(r.ic, r.n, r.prior_ic, r.prior_n, r.min_prob)
+            .map_err(PyValueError::new_err)?,
+    )
+}
+
+/// EdgeRequest → Edge
+#[pyfunction]
+pub fn alpha_edge_json(request: &str) -> PyResult<String> {
+    let r: edge::EdgeRequest = parse("edge request", request)?;
+    dump(&edge::decide(&r))
 }

@@ -21,6 +21,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::stats::norm_ppf;
+use crate::alpha::selection::{psr, sharpe_stats};
+use crate::alpha::tail::{imagined_loss, rare_losses};
 
 /// Ratios like 1 − 90/100 land a few ulps under their exact value
 /// (0.09999999999999998), so "at the limit" is compared with this slack:
@@ -103,6 +105,10 @@ pub struct StrategyBreakerParams {
     pub min_obs: usize,
     /// Forecast per-bet edge μ₀ the realised mean is tested against.
     pub expected_edge: f64,
+    /// 0: the t-test for every record. 2: records with rare large losses are judged by
+    /// the probabilistic Sharpe ratio with one imagined loss (`alpha::tail`).
+    pub rules: u32,
+    pub sells_options: bool,
 }
 
 impl Default for StrategyBreakerParams {
@@ -112,6 +118,8 @@ impl Default for StrategyBreakerParams {
             n_strategies: 1,
             min_obs: 30,
             expected_edge: 0.0,
+            rules: 0,
+            sells_options: false,
         }
     }
 }
@@ -176,6 +184,18 @@ pub fn strategy(r: &StrategyBreakerRequest) -> StrategyBreakerDecision {
         );
     }
     let mean = xs.iter().sum::<f64>() / n as f64;
+    if p.rules >= 2 && (p.sells_options || rare_losses(&xs)) {
+        let mut ys: Vec<f64> = xs.iter().map(|x| x - p.expected_edge).collect();
+        ys.extend(imagined_loss(&xs, None).map(|x| -x));
+        let better = sharpe_stats(&ys).map_or(0.0, |s| psr(s.sharpe, 0.0, s.n, s.skew, s.kurtosis));
+        let z = norm_ppf(better.clamp(1e-12, 1.0 - 1e-12));
+        return out(
+            z <= -z_crit,
+            format!("rare large losses: P(edge is there) = {better:.4} over {n} bets and one imagined loss, z = {z:+.2} vs −{z_crit:.2}"),
+            Some(mean),
+            Some(z),
+        );
+    }
     let var = xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n as f64 - 1.0);
     let se = (var / n as f64).sqrt();
     let diff = mean - p.expected_edge;
@@ -259,5 +279,28 @@ mod tests {
         assert!(run(r.clone(), 1).trip);
         assert!(!run(r, 20).trip);
         assert!(run(vec![0.0, f64::NAN], 1).trip);
+    }
+
+    #[test]
+    fn rare_loss_records_use_the_sharpe_probability_and_others_do_not_change() {
+        let run = |r: &[f64], rules: u32| {
+            strategy(&StrategyBreakerRequest {
+                returns: r.to_vec(),
+                params: StrategyBreakerParams {
+                    rules,
+                    ..Default::default()
+                },
+            })
+        };
+        let plain = seq(100, -0.0025);
+        assert_eq!(run(&plain, 0), run(&plain, 2));
+        // 97 gains of 1 and three losses near 40: the t-test sees z ≈ −0.3 and waits.
+        let mut seller = vec![1.0; 97];
+        seller.extend([-35.0, -40.0, -45.0]);
+        let (old, new) = (run(&seller, 0), run(&seller, 2));
+        assert!(
+            new.reason.starts_with("rare") && new.z < old.z,
+            "{old:?} {new:?}"
+        );
     }
 }

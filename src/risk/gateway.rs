@@ -14,7 +14,8 @@
 
 use std::collections::BTreeMap;
 
-use super::stats::{delta_normal_var, historical_var_es, probable_split};
+use super::stats::{delta_normal_var, historical_var_es, probable_split, simulated_var};
+use super::topography::extremes;
 use super::types::*;
 use crate::greeks::GreeksCalculator;
 
@@ -172,6 +173,182 @@ fn sector_of(inst: &Instrument) -> Option<&str> {
     inst.sector.as_deref().filter(|s| !s.is_empty())
 }
 
+type Book<'a> = BTreeMap<&'a str, (&'a Instrument, f64, f64)>;
+
+/// Checks that need the market context (rules 2): a loss nobody can simulate, an
+/// unlimited loss, a short option in its expiry week, and a position nobody can exit.
+/// Anything missing counts as zero or unknown, so it refuses.
+#[allow(clippy::too_many_arguments)]
+fn market_checks(
+    c: &mut Checks,
+    ctx: &MarketContext,
+    package: &[&OrderProposal],
+    post_qtys: &[f64],
+    book: &Book,
+    quotes: &BTreeMap<String, Quote>,
+    limits: &RiskLimits,
+    delta: &BTreeMap<String, f64>,
+    gamma: &BTreeMap<String, f64>,
+    history: &BTreeMap<String, Vec<f64>>,
+    risk_reducing: bool,
+    today: i64,
+    tag: &dyn Fn(&str, &OrderProposal) -> String,
+) {
+    // The whole book is simulated; one unknown name must not switch that off.
+    let usable = |r: &Vec<f64>| r.len() >= limits.min_history && r.iter().all(|x| x.is_finite());
+    let unknown: Vec<String> = delta
+        .iter()
+        .filter(|(u, d)| **d != 0.0 || gamma.get(*u).copied().unwrap_or(0.0) != 0.0)
+        .filter(|(u, _)| {
+            !history.get(*u).is_some_and(usable) && !ctx.proxies.get(*u).is_some_and(usable)
+        })
+        .map(|(u, _)| match ctx.no_history.get(u) {
+            Some(why) => format!("{u} ({why})"),
+            None => format!("{u} (fewer than {} returns)", limits.min_history),
+        })
+        .collect();
+    c.add(
+        "risk_history",
+        risk_reducing || unknown.is_empty(),
+        if unknown.is_empty() {
+            format!("{} name(s) simulated on their stand-in", ctx.proxies.len())
+        } else {
+            format!("cannot simulate the book without {}", unknown.join(", "))
+        },
+        None,
+        None,
+    );
+
+    // Net short calls beyond the shares held: an unlimited loss.
+    let pre = extremes(book.values().map(|(i, pre, _)| (*i, *pre)), quotes);
+    let post = extremes(book.values().map(|(i, _, post)| (*i, *post)), quotes);
+    let mut unds: Vec<&str> = package.iter().map(|o| o.instrument.underlying()).collect();
+    unds.sort_unstable();
+    unds.dedup();
+    for und in unds {
+        let Some(e) = post.get(und) else { continue };
+        let before = pre.get(und).map(|p| p.up).unwrap_or(0.0);
+        let uncovered = e.calls < 0.0 && e.up < -1e-9 && e.up < before;
+        c.add(
+            if package.iter().any(|o| o.instrument.underlying() != und) {
+                format!("uncovered_calls:{und}")
+            } else {
+                "uncovered_calls".to_string()
+            }
+            .as_str(),
+            limits.allow_uncovered_calls || !uncovered,
+            format!(
+                "{und}: {:+.0} shares after a large rise, {:+.0} after a large fall{}",
+                e.up,
+                e.down,
+                if uncovered {
+                    "; the loss on a rise is unlimited"
+                } else {
+                    ""
+                }
+            ),
+            Some(e.up),
+            None,
+        );
+    }
+
+    // A short or long option past its expiry may have become shares we do not know of yet.
+    for (sym, (inst, pre, _)) in book {
+        let expired = inst
+            .option
+            .as_ref()
+            .is_some_and(|o| days_from_civil(&o.expiry).is_none_or(|e| e < today));
+        if expired
+            && *pre != 0.0
+            && package
+                .iter()
+                .any(|o| o.instrument.underlying() == inst.underlying())
+        {
+            c.add(
+                "assignment_pending",
+                risk_reducing,
+                format!(
+                    "{sym} has expired and is not settled: shares of {} are possible",
+                    inst.underlying()
+                ),
+                None,
+                None,
+            );
+        }
+    }
+
+    for (o, &after) in package.iter().zip(post_qtys) {
+        let sym = o.instrument.symbol.as_str();
+        let held = after - o.signed_qty();
+        let reduces = after.abs() < held.abs() && held * after >= 0.0;
+        let left = ctx.sessions_to_expiry.get(sym).copied();
+        if o.instrument.asset_class == AssetClass::Option
+            && !reduces
+            && left.is_some_and(|n| n < 0.0)
+        {
+            c.add(
+                &tag("expired", o),
+                false,
+                "the option has expired".into(),
+                left,
+                Some(0.0),
+            );
+        } else if o.instrument.asset_class == AssetClass::Option && after < 0.0 && after < held {
+            c.add(
+                &tag("short_expiry", o),
+                left.is_some_and(|n| n >= limits.min_sessions_short_option),
+                match left {
+                    Some(n) => format!("new short option with {n:.0} session(s) to expiry"),
+                    None => "sessions to expiry unknown".into(),
+                },
+                left,
+                Some(limits.min_sessions_short_option),
+            );
+        }
+        let (name, value, limit, detail) = match o.instrument.asset_class {
+            AssetClass::Event => continue, // sized against its own order book by the venue
+            AssetClass::Option => {
+                let oi = ctx.open_interest.get(sym).copied().filter(|x| positive(*x));
+                let share = oi.map_or(f64::INFINITY, |x| after.abs() / x);
+                (
+                    "open_interest",
+                    share,
+                    limits.max_open_interest_pct,
+                    match oi {
+                        Some(x) => format!("{:.1}% of {x:.0} open contracts", share * 100.0),
+                        None => "open interest unknown, counted as zero".into(),
+                    },
+                )
+            }
+            _ => {
+                let v = ctx.volume.get(sym).copied().filter(|x| positive(*x));
+                let days = v.map_or(f64::INFINITY, |x| {
+                    after.abs() / (limits.exit_participation * x)
+                });
+                (
+                    "exit_days",
+                    days,
+                    limits.max_exit_days,
+                    match v {
+                        Some(_) => format!(
+                            "{days:.2} session(s) to exit at {:.0}% of volume",
+                            limits.exit_participation * 100.0
+                        ),
+                        None => "volume unknown, counted as zero".into(),
+                    },
+                )
+            }
+        };
+        c.add(
+            &tag(name, o),
+            risk_reducing || reduces || value <= limit,
+            detail,
+            Some(value).filter(|x| x.is_finite()),
+            Some(limit),
+        );
+    }
+}
+
 /// Evaluate an order, or a package of legs sent as one order (a spread), against
 /// every pre-trade check.
 ///
@@ -196,6 +373,7 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         quotes,
         limits,
         now,
+        context,
     } = req;
     let now = *now;
     let mut c = Checks(Vec::new());
@@ -656,10 +834,34 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     // contracts add their worst-case loss.
     let conf = limits.var_confidence;
     let fb = limits.fallback_daily_vol;
-    let hs_post = historical_var_es(&delta_post, &gamma_post, rh, conf);
-    let hs_pre = historical_var_es(&delta_pre, &gamma_pre, rh, conf);
-    let par_post = delta_normal_var(&delta_post, rh, fb, conf);
-    let par_pre = delta_normal_var(&delta_pre, rh, fb, conf);
+    let (hs_post, hs_pre, par_post, par_pre) = match context {
+        None => (
+            historical_var_es(&delta_post, &gamma_post, rh, conf),
+            historical_var_es(&delta_pre, &gamma_pre, rh, conf),
+            delta_normal_var(&delta_post, rh, fb, conf),
+            delta_normal_var(&delta_pre, rh, fb, conf),
+        ),
+        Some(ctx) => {
+            market_checks(
+                &mut c,
+                ctx,
+                &package,
+                &post_qtys,
+                &book,
+                quotes,
+                limits,
+                &delta_post,
+                &gamma_post,
+                rh,
+                risk_reducing,
+                today,
+                &tag,
+            );
+            let post = simulated_var(&delta_post, &gamma_post, rh, &ctx.proxies, fb, conf);
+            let pre = simulated_var(&delta_pre, &gamma_pre, rh, &ctx.proxies, fb, conf);
+            (post.0, pre.0, post.1, pre.1)
+        }
+    };
     let var_post = par_post.max(hs_post.map(|x| x.0).unwrap_or(0.0)) + event_loss_post;
     let var_pre = par_pre.max(hs_pre.map(|x| x.0).unwrap_or(0.0)) + event_loss_pre;
     let var_pct = var_post / equity;
@@ -784,6 +986,7 @@ mod tests {
             quotes: qs(),
             limits: l,
             now: NOW,
+            context: None,
         }
     }
 
@@ -912,6 +1115,7 @@ mod tests {
                 quotes: spread_quotes(),
                 limits: l.clone(),
                 now: NOW,
+                context: None,
             })
         };
         let v_short = single(short.clone(), &l)
@@ -929,6 +1133,7 @@ mod tests {
                 quotes: spread_quotes(),
                 limits: l.clone(),
                 now: NOW,
+                context: None,
             })
         };
         let v_pkg = pkg(&l)
@@ -966,6 +1171,7 @@ mod tests {
             quotes: spread_quotes(),
             limits: RiskLimits::default(),
             now: NOW,
+            context: None,
         });
         assert!(!d.approved && d.reason.contains("package_valid"));
     }
@@ -1004,6 +1210,7 @@ mod tests {
                 quotes: q.clone(),
                 limits: l.clone(),
                 now: NOW,
+                context: None,
             })
         };
         let d = mk(1000.0, &l);
@@ -1031,6 +1238,7 @@ mod tests {
                 quotes: q.clone(),
                 limits: RiskLimits::default(),
                 now: NOW,
+                context: None,
             })
         };
         assert!(failed(&run(leg(event("EC:42:UP"), Side::Sell, 10.0)))
@@ -1079,5 +1287,44 @@ mod tests {
         assert_eq!(money(1234567.4), "$1,234,567");
         assert_eq!(money(-999.0), "-$999");
         assert_eq!(money(0.0), "$0");
+    }
+
+    fn ctx_req(o: OrderProposal, p: PortfolioSnapshot) -> EvaluateRequest {
+        let rets: Vec<f64> = (0..300)
+            .map(|i| 0.012 * ((i * 37 % 101) as f64 / 50.0 - 1.0))
+            .collect();
+        let sym = o.instrument.symbol.clone();
+        let mut r = req(o, p, RiskLimits::default());
+        r.portfolio.returns_history = BTreeMap::from([("AAPL".to_string(), rets)]);
+        r.context = Some(MarketContext {
+            rules: 2,
+            volume: BTreeMap::from([("AAPL".to_string(), 1e6)]),
+            open_interest: BTreeMap::from([(sym.clone(), 1e4)]),
+            sessions_to_expiry: BTreeMap::from([(sym, 20.0)]),
+            ..Default::default()
+        });
+        r
+    }
+
+    #[test]
+    fn unknown_history_volume_and_twenty_percent_of_volume_are_refused_but_exits_are_not() {
+        let mut r = ctx_req(order(Side::Buy, 10.0), snap());
+        assert!(evaluate(&r).approved, "{}", evaluate(&r).reason);
+        r.context
+            .as_mut()
+            .unwrap()
+            .volume
+            .insert("AAPL".into(), 50.0);
+        assert_eq!(failed(&evaluate(&r)), ["exit_days"]);
+        r.context.as_mut().unwrap().volume.clear();
+        assert_eq!(failed(&evaluate(&r)), ["exit_days"]);
+        r.portfolio.returns_history.clear();
+        assert!(failed(&evaluate(&r)).contains(&"risk_history".to_string()));
+        r.order.side = Side::Sell;
+        r.portfolio.holdings.push(Holding {
+            instrument: eq("AAPL"),
+            quantity: 100.0,
+        });
+        assert!(evaluate(&r).approved, "{}", evaluate(&r).reason);
     }
 }

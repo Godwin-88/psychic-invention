@@ -74,6 +74,9 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(risk::risk_evaluate_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_size_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_reconcile_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_hedge_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_payoff_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_extremes_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_cost_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_portfolio_breaker_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_strategy_breaker_json, m)?)?;
@@ -85,6 +88,7 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Alpha layer (forecast combination, skill, calibration, promotion)
     m.add_function(wrap_pyfunction!(alpha::alpha_combine_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_rare_loss_json, m)?)?;
     m.add_function(wrap_pyfunction!(alpha::alpha_skill_update_json, m)?)?;
     m.add_function(wrap_pyfunction!(alpha::alpha_skill_posterior_json, m)?)?;
     m.add_function(wrap_pyfunction!(alpha::alpha_calibrate_json, m)?)?;
@@ -93,6 +97,9 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(alpha::alpha_sharpe_json, m)?)?;
     m.add_function(wrap_pyfunction!(alpha::alpha_purged_kfold_json, m)?)?;
     m.add_function(wrap_pyfunction!(alpha::alpha_promotion_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_evidence_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_skill_weight_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_edge_json, m)?)?;
 
     m.add_function(wrap_pyfunction!(performance_monitor::get_performance_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(performance_monitor::clear_performance_metrics, m)?)?;

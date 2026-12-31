@@ -253,6 +253,12 @@ class RiskLimits:
     risk_free_rate: float = 0.04
     default_option_iv: float = 0.30
     fallback_daily_vol: float = 0.03
+    min_history: int = 250
+    allow_uncovered_calls: bool = False
+    min_sessions_short_option: float = 5.0
+    max_exit_days: float = 1.0
+    exit_participation: float = 0.10
+    max_open_interest_pct: float = 0.05
 
     def __post_init__(self) -> None:
         for f in fields(self):
@@ -330,11 +336,13 @@ def build_request(
     limits: Optional[RiskLimits] = None,
     now: Optional[Union[datetime, float]] = None,
     legs: Sequence[OrderProposal] = (),
+    context: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """The engine's complete input as JSON-ready data: store it to replay a decision.
 
     `legs` are further orders sent with `order` as one package (a spread):
-    the engine applies them all before the portfolio checks.
+    the engine applies them all before the portfolio checks. `context` is what the
+    gate found out about the market (types.rs `MarketContext`), with its rule version.
     """
     req = {
         "order": order.to_dict(),
@@ -345,6 +353,8 @@ def build_request(
     }
     if legs:
         req["legs"] = [leg.to_dict() for leg in legs]
+    if context is not None:
+        req["context"] = dict(context)
     return req
 
 
@@ -674,11 +684,14 @@ def strategy_breaker(
     n_strategies: int = 1,
     min_obs: int = 30,
     expected_edge: float = 0.0,
+    rules: int = 0,
+    sells_options: bool = False,
 ) -> Dict[str, Any]:
     """One-sided test that a strategy's realised (net) returns are below its edge.
 
     Trips when z = (mean − edge)/(s/√n) ≤ −Φ⁻¹(1 − α/m) with n ≥ min_obs;
-    returns {trip, reason, n, mean, z, z_crit}.
+    returns {trip, reason, n, mean, z, z_crit}. With `rules=2`, option sellers and
+    records with rare large losses are judged by the probabilistic Sharpe ratio.
     """
     req = {
         "returns": [float(x) for x in returns],
@@ -687,9 +700,42 @@ def strategy_breaker(
             "n_strategies": int(n_strategies),
             "min_obs": int(min_obs),
             "expected_edge": float(expected_edge),
+            "rules": int(rules),
+            "sells_options": bool(sells_options),
         },
     }
     return json.loads(_core.risk_strategy_breaker_json(json.dumps(req, allow_nan=True)))
+
+
+def hedge(lines: Sequence[Mapping[str, Any]], spots: Mapping[str, float], band: float,
+          index: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Delta hedge in shares of each underlying, or of the book with one index.
+
+    `lines` hold {underlying, quantity, multiplier, delta} (delta per share, None if
+    unknown). Returns {symbol, net_delta, trade, reason} per name; trade is signed.
+    """
+    req = {"lines": [dict(x) for x in lines], "spots": dict(spots), "band": float(band),
+           "index": dict(index) if index else None}
+    return json.loads(_core.risk_hedge_json(json.dumps(req, allow_nan=False)))
+
+
+def payoff_bounds(legs: Sequence[Mapping[str, Any]], spot: float, shares: float = 0.0,
+                  share_cost: float = 0.0) -> Dict[str, Any]:
+    """Max profit and loss (None: unlimited), break-evens and stress loss at expiry, in $.
+
+    `legs` hold {strike, is_call, quantity, multiplier, price, expiry}. Raises ValueError
+    for legs that have no single payoff.
+    """
+    req = {"legs": [dict(x) for x in legs], "spot": float(spot), "shares": float(shares),
+           "share_cost": float(share_cost)}
+    return json.loads(_core.risk_payoff_json(json.dumps(req, allow_nan=False)))
+
+
+def extremes(holdings: Sequence[Holding], quotes: Mapping[str, Quote]) -> Dict[str, Any]:
+    """Shares held after a very large rise (`up`) or fall (`down`), per underlying, and the
+    P&L at −50% and +100% at expiry."""
+    req = {"holdings": [h.to_dict() for h in holdings], "quotes": {s: q.to_dict() for s, q in quotes.items()}}
+    return json.loads(_core.risk_extremes_json(json.dumps(req, allow_nan=False)))
 
 
 __all__ = [
@@ -708,6 +754,9 @@ __all__ = [
     "default_limits",
     "equity",
     "evaluate",
+    "extremes",
+    "hedge",
+    "payoff_bounds",
     "evaluate_request",
     "event_contract",
     "portfolio_breaker",

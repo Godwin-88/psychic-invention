@@ -12,6 +12,7 @@
 //! Missing or non-finite data rejects (fail closed).
 
 use super::selection::{dsr, min_track_record, psr, purged_kfold, sharpe_stats};
+use super::tail::{imagined_loss, plug_in_mean, rare_losses};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53,7 +54,28 @@ pub struct PromotionRequest {
     pub var_trials: Option<f64>,
     #[serde(default)]
     pub thresholds: PromotionThresholds,
+    /// 2: a record with rare large losses also meets `RareLoss` below. Older requests
+    /// have no version and replay under the rule they were decided by.
+    #[serde(default)]
+    pub rules: u32,
+    #[serde(default)]
+    pub sells_options: bool,
+    /// Number of returns when this step was first passed; the second pass uses the later ones.
+    #[serde(default)]
+    pub first_pass_at: Option<usize>,
 }
+
+/// Extra tests for option sellers and records that look like them (`alpha::tail`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RareLoss {
+    pub imagined_loss: Option<f64>,
+    pub plug_in_mean: Option<f64>,
+    /// Everything but the second pass is met: count later trades from here.
+    pub first_pass: bool,
+}
+
+/// Fewest trades for a record with rare large losses.
+const MIN_OBS_RARE: usize = 250;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Check {
@@ -77,6 +99,8 @@ pub struct PromotionDecision {
     pub dsr: Option<f64>,
     pub expected_max_sharpe: Option<f64>,
     pub min_track_record: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rare_loss: Option<RareLoss>,
 }
 
 pub fn rank(status: &str) -> Option<u8> {
@@ -112,6 +136,7 @@ pub fn decide(req: &PromotionRequest) -> PromotionDecision {
         dsr: None,
         expected_max_sharpe: None,
         min_track_record: None,
+        rare_loss: None,
     };
     let (Some(cur), Some(want)) = (rank(&req.current), rank(&req.requested)) else {
         d.reason = "unknown status (expected shadow, paper or live)".into();
@@ -140,7 +165,49 @@ pub fn decide(req: &PromotionRequest) -> PromotionDecision {
         d.reason = "non-finite returns in the track record".into();
         return d;
     }
-    let n = finite.len();
+    let rare = req.rules >= 2 && (req.sells_options || rare_losses(&finite));
+    let mut finite = finite;
+    if rare {
+        finite.drain(..req.first_pass_at.unwrap_or(0).min(finite.len()));
+        let imagined = imagined_loss(&finite, None);
+        let mean = plug_in_mean(&finite);
+        d.checks.push(check(
+            "rare_loss_observations",
+            finite.len() >= MIN_OBS_RARE,
+            finite.len() as f64,
+            MIN_OBS_RARE as f64,
+            format!(
+                "{} trades{}",
+                finite.len(),
+                if req.first_pass_at.is_some() {
+                    " since the first pass"
+                } else {
+                    ""
+                }
+            ),
+        ));
+        d.checks.push(check(
+            "tail_mean",
+            mean.is_some_and(|m| m > 0.0),
+            mean.unwrap_or(-1.0),
+            0.0,
+            match mean {
+                Some(m) => format!("mean profit {m:+.5} with the loss tail fitted"),
+                None => "the loss tail cannot be fitted or has no mean".into(),
+            },
+        ));
+        finite.extend(imagined.map(|x| -x));
+        d.rare_loss = Some(RareLoss {
+            imagined_loss: imagined,
+            plug_in_mean: mean,
+            first_pass: false,
+        });
+    }
+    let finite = finite;
+    let n = finite.len()
+        - d.rare_loss
+            .as_ref()
+            .map_or(0, |x| x.imagined_loss.is_some() as usize);
     let Some(s) = sharpe_stats(&finite) else {
         d.reason = format!("track record too short or flat ({n} returns)");
         return d;
@@ -209,6 +276,17 @@ pub fn decide(req: &PromotionRequest) -> PromotionDecision {
             format!("needs {trl:.0} observations at this Sharpe"),
         ));
     }
+    if let (Some(x), true) = (d.rare_loss.as_mut(), req.first_pass_at.is_none()) {
+        x.first_pass = d.checks.iter().all(|c| c.passed);
+        d.checks.push(check(
+            "second_pass",
+            false,
+            0.0,
+            1.0,
+            "rare large losses: the same tests must pass again on trades made after the first pass"
+                .into(),
+        ));
+    }
     let failed: Vec<&str> = d
         .checks
         .iter()
@@ -237,6 +315,9 @@ mod tests {
             n_trials: trials,
             var_trials: None,
             thresholds: Default::default(),
+            rules: 2,
+            sells_options: false,
+            first_pass_at: None,
         }
     }
 
@@ -267,5 +348,40 @@ mod tests {
         assert!(!decide(&req("shadow", "paper", vec![0.01, f64::NAN, 0.02], 1)).approved);
         assert!(!decide(&req("shadow", "paper", vec![0.01], 1)).approved);
         assert!(!decide(&req("shadow", "gold", series(100, 0.01), 1)).approved);
+    }
+
+    #[test]
+    fn a_premium_seller_needs_250_trades_a_fitted_tail_and_two_passes() {
+        // 9 gains of .01, then a loss from .012 to .06: a real edge.
+        let seller = |n: usize| -> Vec<f64> {
+            (0..n)
+                .map(|i| {
+                    if i % 10 == 9 {
+                        -0.012 * (1.0 + (i / 10 % 17) as f64 / 4.0)
+                    } else {
+                        0.01
+                    }
+                })
+                .collect()
+        };
+        let mut r = req("shadow", "paper", seller(400), 1);
+        r.sells_options = true;
+        let d = decide(&r);
+        assert!(
+            !d.approved && d.rare_loss.as_ref().unwrap().first_pass,
+            "{d:?}"
+        );
+        r.first_pass_at = Some(400);
+        r.returns = seller(500);
+        assert!(decide(&r).reason.contains("rare_loss_observations"));
+        r.returns = seller(800);
+        assert!(decide(&r).approved, "{:?}", decide(&r));
+        // Without the flag, or under the old rules, a plain record is decided as before.
+        let plain = req("shadow", "paper", series(250, 0.0015), 1);
+        let old = PromotionRequest {
+            rules: 0,
+            ..plain.clone()
+        };
+        assert_eq!(decide(&plain), decide(&old));
     }
 }

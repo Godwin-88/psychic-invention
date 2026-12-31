@@ -54,10 +54,12 @@ pub fn price_american_lr(
 
     let payoff = |st: f64| if is_call { (st - k).max(0.0) } else { (k - st).max(0.0) };
 
+    // Powers once, not at each of the n²/2 nodes (that was nearly all the time taken).
+    let up: Vec<f64> = (0..=n).map(|j| s * u.powi(j as i32)).collect();
+    let down: Vec<f64> = (0..=n).map(|j| d.powi(j as i32)).collect();
+
     // Terminal values. Node j has j up-moves.
-    let mut values: Vec<f64> = (0..=n)
-        .map(|j| payoff(s * u.powi(j as i32) * d.powi((n - j) as i32)))
-        .collect();
+    let mut values: Vec<f64> = (0..=n).map(|j| payoff(up[j] * down[n - j])).collect();
     let mut european: Vec<f64> = values.clone();
 
     // Keep the two earliest layers for delta/gamma.
@@ -66,7 +68,7 @@ pub fn price_american_lr(
 
     for step in (0..n).rev() {
         for j in 0..=step {
-            let st = s * u.powi(j as i32) * d.powi((step - j) as i32);
+            let st = up[j] * down[step - j];
             let cont = pu * values[j + 1] + pd * values[j];
             values[j] = cont.max(payoff(st));
             european[j] = pu * european[j + 1] + pd * european[j];

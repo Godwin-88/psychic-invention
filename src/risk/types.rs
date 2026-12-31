@@ -219,6 +219,17 @@ pub struct RiskLimits {
     pub default_option_iv: f64,
     /// Daily vol assumed for an underlying with under 20 returns.
     pub fallback_daily_vol: f64,
+    /// Daily returns an underlying needs to be simulated on its own history.
+    pub min_history: usize,
+    /// Allow a position that is net short calls beyond the shares held.
+    pub allow_uncovered_calls: bool,
+    /// No new short option closer than this to expiry, in sessions.
+    pub min_sessions_short_option: f64,
+    /// Sessions to unwind a position while trading `exit_participation` of the volume.
+    pub max_exit_days: f64,
+    pub exit_participation: f64,
+    /// Option position / open interest of its contract.
+    pub max_open_interest_pct: f64,
 }
 
 impl Default for RiskLimits {
@@ -251,6 +262,12 @@ impl Default for RiskLimits {
             risk_free_rate: 0.04,
             default_option_iv: 0.30,
             fallback_daily_vol: 0.03,
+            min_history: 250,
+            allow_uncovered_calls: false,
+            min_sessions_short_option: 5.0,
+            max_exit_days: 1.0,
+            exit_participation: 0.10,
+            max_open_interest_pct: 0.05,
         }
     }
 }
@@ -277,6 +294,27 @@ pub struct RiskDecision {
     pub leg_reference_prices: Vec<f64>,
 }
 
+/// What the gate itself found out about the market, and the version of its rules.
+///
+/// A request without a context is evaluated by the rules in force before it existed,
+/// so older stored decisions replay unchanged. With one, `returns_history` holds only
+/// names with a full history, joined by date, and everything missing is named here
+/// rather than left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MarketContext {
+    pub rules: u32,
+    /// Underlyings with a short history → the returns of a stand-in on the same dates.
+    pub proxies: BTreeMap<String, Vec<f64>>,
+    /// Underlyings with no usable history → why.
+    pub no_history: BTreeMap<String, String>,
+    /// Median daily volume over 20 sessions, in units, by symbol.
+    pub volume: BTreeMap<String, f64>,
+    /// Open interest in contracts, by option symbol.
+    pub open_interest: BTreeMap<String, f64>,
+    pub sessions_to_expiry: BTreeMap<String, f64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvaluateRequest {
     pub order: OrderProposal,
@@ -289,6 +327,8 @@ pub struct EvaluateRequest {
     pub limits: RiskLimits,
     /// Decision time, epoch seconds. Explicit so decisions replay exactly.
     pub now: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<MarketContext>,
 }
 
 /// Days since 1970-01-01 of a `YYYY-MM-DD` date (proleptic Gregorian).
