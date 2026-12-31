@@ -78,6 +78,19 @@ pub fn risk_cost_json(request: &str) -> PyResult<String> {
     dump(&c)
 }
 
+/// Cost of an option trade in dollars and in points of volatility. JSON in, JSON out.
+#[pyfunction]
+pub fn risk_option_cost_json(request: &str) -> PyResult<String> {
+    let req: costs::OptionCostRequest = parse("option cost request", request)?;
+    dump(&costs::option_cost(&req).map_err(PyValueError::new_err)?)
+}
+
+/// Smallest eigenvalue of a correlation matrix; below zero it cannot exist.
+#[pyfunction]
+pub fn risk_min_eigenvalue(matrix: Vec<Vec<f64>>) -> PyResult<f64> {
+    stats::min_eigenvalue(&matrix).map_err(PyValueError::new_err)
+}
+
 /// Net worth at exit prices, and whether it can be relied on. JSON in, JSON out.
 #[pyfunction]
 pub fn risk_value_json(request: &str) -> PyResult<String> {

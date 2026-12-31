@@ -3,6 +3,8 @@ use pyo3::prelude::*;
 pub mod black_scholes;
 pub mod monte_carlo;
 pub mod american;
+pub mod option;
+pub mod quotes;
 pub mod fft_pricing;
 pub mod fft_pricing_enhanced;
 pub mod heston;
@@ -36,6 +38,16 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(monte_carlo::price_call_mc, m)?)?;
     m.add_function(wrap_pyfunction!(monte_carlo::price_put_mc, m)?)?;
     m.add_function(wrap_pyfunction!(monte_carlo::price_mc_with_error, m)?)?;
+
+    // One contract: Greeks, implied volatility, assignment, profit; and tests of quotes
+    m.add_function(wrap_pyfunction!(option::option_greeks_json, m)?)?;
+    m.add_function(wrap_pyfunction!(option::option_curve_rate, m)?)?;
+    m.add_function(wrap_pyfunction!(option::option_implied_vol_json, m)?)?;
+    m.add_function(wrap_pyfunction!(option::option_assignment_json, m)?)?;
+    m.add_function(wrap_pyfunction!(option::option_profit_grid_json, m)?)?;
+    m.add_function(wrap_pyfunction!(quotes::option_check_chain_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_option_cost_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_min_eigenvalue, m)?)?;
 
     // American options (Leisen-Reimer binomial)
     m.add_function(wrap_pyfunction!(american::price_american_py, m)?)?;

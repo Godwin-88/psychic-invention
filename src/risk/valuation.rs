@@ -225,6 +225,7 @@ mod tests {
             implied_vol: None,
             underlying_price: None,
             dividend_yield: None,
+            pricing: None,
         })
     }
 

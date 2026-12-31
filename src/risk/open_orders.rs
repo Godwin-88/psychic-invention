@@ -42,12 +42,13 @@ impl<'a> OpenBook<'a> {
         quotes: &BTreeMap<String, Quote>,
         limits: &RiskLimits,
         today: i64,
+        rules: u32,
     ) -> Self {
         let mut by_unit: BTreeMap<&str, Vec<Part>> = BTreeMap::new();
         let mut missing = Vec::new();
         for o in orders {
             let ok = o.quantity.is_finite() && o.quantity >= 0.0;
-            let exp = instrument_exposure(&o.instrument, quotes, limits, today);
+            let exp = instrument_exposure(&o.instrument, quotes, limits, today, rules);
             let (Some(mut exp), true) = (exp, ok) else {
                 missing.push(o.instrument.symbol.as_str());
                 continue;

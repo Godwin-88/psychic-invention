@@ -136,6 +136,9 @@ class Quote:
     underlying_price: Optional[float] = None
     source: str = ""
     dividend_yield: Optional[float] = None  # continuous yield of the underlying
+    # Rules 4: {"rate", "dividends": [[years, cash]], "american"}; without it rules 1 to 3 price the option.
+    pricing: Optional[Mapping[str, Any]] = None
+    problem: Optional[str] = None  # why the quote must not be used for new risk; sent as context "quote_problems"
 
     @property
     def mid(self) -> float:
@@ -144,7 +147,7 @@ class Quote:
         return self.last
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "bid": float(self.bid),
             "ask": float(self.ask),
             "last": float(self.last or 0.0),
@@ -153,6 +156,9 @@ class Quote:
             "underlying_price": self.underlying_price,
             "dividend_yield": self.dividend_yield,
         }
+        if self.pricing is not None:
+            d["pricing"] = dict(self.pricing)
+        return d
 
 
 @dataclass(frozen=True)
@@ -384,6 +390,9 @@ def build_request(
         req["legs"] = [leg.to_dict() for leg in legs]
     if context is not None:
         req["context"] = dict(context)
+        problems = {s: q.problem for s, q in quotes.items() if q.problem}
+        if problems and req["context"].get("rules", 0) >= 4:
+            req["context"]["quote_problems"] = problems
     return req
 
 

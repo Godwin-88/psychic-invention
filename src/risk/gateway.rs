@@ -45,12 +45,35 @@ fn today_days(portfolio: &PortfolioSnapshot, now: f64) -> i64 {
         .unwrap_or_else(|| (now / SECONDS_PER_DAY).floor() as i64)
 }
 
+/// From these rules on an option is priced with its own rate and dividends, or not at all.
+pub const PRICED_RULES: u32 = 4;
+
+/// The most an option with a price but no volatility can move: one share for each share.
+///
+/// Only lets an exit be weighed; `option_quote` refuses such an option as new risk.
+fn bound_exposure(inst: &Instrument, quotes: &BTreeMap<String, Quote>) -> Option<Exposure> {
+    let opt = inst.option.as_ref()?;
+    let q = quotes.get(&inst.symbol)?;
+    let s = q
+        .underlying_price
+        .or_else(|| quotes.get(&opt.underlying).map(|u| u.mid()))
+        .filter(|x| positive(*x))?;
+    let sign = if opt.right == super::types::Right::Call { 1.0 } else { -1.0 };
+    positive(q.mid()).then(|| Exposure {
+        price: q.mid(),
+        dollar_delta: sign * s * inst.multiplier(),
+        vega: 0.0,
+        dollar_gamma: 0.0,
+    })
+}
+
 /// Per-unit exposure, or `None` if a needed price is missing or invalid.
 pub fn instrument_exposure(
     inst: &Instrument,
     quotes: &BTreeMap<String, Quote>,
     limits: &RiskLimits,
     today: i64,
+    rules: u32,
 ) -> Option<Exposure> {
     let q = quotes.get(&inst.symbol)?;
     let mid = q.mid();
@@ -74,12 +97,37 @@ pub fn instrument_exposure(
         .filter(|x| positive(*x))
         .or_else(|| quotes.get(&opt.underlying).map(|u| u.mid()))
         .filter(|x| positive(*x))?;
+    let days = days_from_civil(&opt.expiry)? - today;
+    let tau = (days.max(0) as f64 / 365.0).max(1.0 / 365.0);
+    if let Some(p) = &q.pricing {
+        // Rules 4: no volatility means no Greeks, and unknown Greeks stop new risk. Never a default.
+        let g = crate::option::greeks(&crate::option::Contract {
+            spot: s,
+            strike: opt.strike,
+            tau,
+            rate: p.rate,
+            sigma: q.implied_vol.filter(|x| positive(*x))?,
+            right: opt.right,
+            american: p.american,
+            dividend_yield: q.dividend_yield.filter(|x| x.is_finite()).unwrap_or(0.0),
+            dividends: p.dividends.clone(),
+        })
+        .ok()?;
+        let m = inst.multiplier();
+        return Some(Exposure {
+            price: mid,
+            dollar_delta: g.delta * s * m,
+            vega: g.vega * m,
+            dollar_gamma: 0.5 * g.gamma * (0.01 * s).powi(2) * m,
+        });
+    }
+    if rules >= PRICED_RULES {
+        return None;
+    }
     let sigma = q
         .implied_vol
         .filter(|x| positive(*x))
         .unwrap_or(limits.default_option_iv);
-    let days = days_from_civil(&opt.expiry)? - today;
-    let tau = (days.max(0) as f64 / 365.0).max(1.0 / 365.0);
     let g = GreeksCalculator::calculate_bs_analytical_greeks_q(
         s,
         opt.strike,
@@ -194,6 +242,7 @@ fn market_checks(
     history: &BTreeMap<String, Vec<f64>>,
     risk_reducing: bool,
     today: i64,
+    unpriced: &[&str],
     tag: &dyn Fn(&str, &OrderProposal) -> String,
 ) {
     // The whole book is simulated; one unknown name must not switch that off.
@@ -287,6 +336,25 @@ fn market_checks(
                     "{sym} has expired and is not settled: shares of {} are possible",
                     inst.underlying()
                 ),
+                None,
+                None,
+            );
+        }
+    }
+
+    if ctx.rules >= PRICED_RULES {
+        for o in package.iter().filter(|o| o.instrument.asset_class == AssetClass::Option) {
+            let sym = o.instrument.symbol.as_str();
+            let why = ctx.quote_problems.get(sym).cloned().or_else(|| {
+                unpriced.contains(&sym).then(|| "it has no volatility or no interest rate, so its risk is unknown".to_string())
+            });
+            c.add(
+                &tag("option_quote", o),
+                risk_reducing || why.is_none(),
+                match &why {
+                    Some(w) => format!("{}: {w}", o.instrument.symbol),
+                    None => format!("{} passed the quote tests", o.instrument.symbol),
+                },
                 None,
                 None,
             );
@@ -398,7 +466,9 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     let mut c = Checks(Vec::new());
     let today = today_days(portfolio, now);
     let package: Vec<&OrderProposal> = std::iter::once(order).chain(legs.iter()).collect();
-    let open = OpenBook::new(&portfolio.open_orders, quotes, limits, today);
+    let rules = context.as_ref().map_or(0, |x| x.rules);
+    let open = OpenBook::new(&portfolio.open_orders, quotes, limits, today, rules);
+    let mut unpriced: Vec<&str> = Vec::new();
     let multi = package.len() > 1;
     let tag = |name: &str, o: &OrderProposal| {
         if multi {
@@ -502,7 +572,13 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         );
 
         let q = quotes.get(sym);
-        let exp = instrument_exposure(inst, quotes, limits, today);
+        let exp = instrument_exposure(inst, quotes, limits, today, rules).or_else(|| {
+            let b = (rules >= PRICED_RULES).then(|| bound_exposure(inst, quotes)).flatten();
+            if b.is_some() {
+                unpriced.push(sym);
+            }
+            b
+        });
         let (q, exp) = match (q, exp) {
             (Some(q), Some(e)) if q.ts.is_finite() => (q, e),
             _ => {
@@ -741,7 +817,7 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     for (hsym, (hinst, pre, post)) in &book {
         let e = match package.iter().position(|o| o.instrument.symbol == *hsym) {
             Some(i) => Some(exps[i]),
-            None => instrument_exposure(hinst, quotes, limits, today)
+            None => instrument_exposure(hinst, quotes, limits, today, rules)
                 .or_else(|| coming.get(hsym).map(|x| x.1)),
         };
         let Some(e) = e else {
@@ -955,6 +1031,7 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
             rh,
             risk_reducing,
             today,
+            &unpriced,
             &tag,
         );
     }
@@ -1046,6 +1123,7 @@ mod tests {
             implied_vol: None,
             underlying_price: None,
             dividend_yield: None,
+            pricing: None,
         }
     }
 
@@ -1584,7 +1662,7 @@ mod tests {
                 .collect();
             let l = RiskLimits::default();
             let quotes = qs();
-            let book = OpenBook::new(&orders, &quotes, &l, 0);
+            let book = OpenBook::new(&orders, &quotes, &l, 0, 0);
             let base = BTreeMap::from([
                 ("AAPL".to_string(), 1e5 * rnd()),
                 ("SPY".to_string(), 1e5 * rnd()),
@@ -1621,7 +1699,7 @@ mod tests {
         let mut b = open("p2", "AAPL", Side::Sell, 1000.0);
         let (q, l) = (qs(), RiskLimits::default());
         let up = |o: &[OpenOrder]| {
-            OpenBook::new(o, &q, &l, 0)
+            OpenBook::new(o, &q, &l, 0, 0)
                 .push(|p| p.qty * p.exp.dollar_delta)
                 .1
         };

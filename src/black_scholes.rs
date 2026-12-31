@@ -116,165 +116,63 @@ pub fn price_put(
     Ok(price_put_internal(s * (-q * tau).exp(), k, tau, r, sigma))
 }
 
-/// Batch pricing for multiple strikes with parallel processing
-#[pyfunction]
-pub fn price_calls_batch(
-    s: f64,
-    strikes: Vec<f64>,
-    tau: f64,
-    r: f64,
-    sigma: f64
-) -> PyResult<Vec<f64>> {
-    // Input validation
-    if s <= 0.0 || tau <= 0.0 || sigma <= 0.0 {
-        return Err(pyo3::exceptions::PyValueError::new_err(
-            "Spot, time, and volatility must be positive"
-        ));
-    }
-    
-    // Use parallel processing for large batches
-    let results = if strikes.len() > 100 {
-        strikes.par_iter()
-            .map(|&k| {
-                if k <= 0.0 {
-                    0.0  // Invalid strike returns 0
-                } else {
-                    price_call_internal(s, k, tau, r, sigma)
-                }
-            })
-            .collect()
-    } else {
-        // Sequential processing for small batches to avoid overhead
-        strikes.iter()
-            .map(|&k| {
-                if k <= 0.0 {
-                    0.0  // Invalid strike returns 0
-                } else {
-                    price_call_internal(s, k, tau, r, sigma)
-                }
-            })
-            .collect()
-    };
-    
-    Ok(results)
+/// Dividend yield: one for all strikes, or one for each.
+#[derive(FromPyObject)]
+pub enum Yield {
+    One(f64),
+    Each(Vec<f64>),
 }
 
-/// Batch pricing for multiple puts with parallel processing
-#[pyfunction]
-pub fn price_puts_batch(
-    s: f64,
-    strikes: Vec<f64>,
-    tau: f64,
-    r: f64,
-    sigma: f64
-) -> PyResult<Vec<f64>> {
-    // Input validation
-    if s <= 0.0 || tau <= 0.0 || sigma <= 0.0 {
-        return Err(pyo3::exceptions::PyValueError::new_err(
-            "Spot, time, and volatility must be positive"
-        ));
-    }
-    
-    // Use parallel processing for large batches
-    let results = if strikes.len() > 100 {
-        strikes.par_iter()
-            .map(|&k| {
-                if k <= 0.0 {
-                    0.0  // Invalid strike returns 0
-                } else {
-                    price_put_internal(s, k, tau, r, sigma)
-                }
-            })
-            .collect()
-    } else {
-        // Sequential processing for small batches to avoid overhead
-        strikes.iter()
-            .map(|&k| {
-                if k <= 0.0 {
-                    0.0  // Invalid strike returns 0
-                } else {
-                    price_put_internal(s, k, tau, r, sigma)
-                }
-            })
-            .collect()
-    };
-    
-    Ok(results)
-}
+type Priced = PyResult<Vec<(f64, f64)>>;
 
-/// High-performance option chain pricing with parallel processing
-#[pyfunction]
-pub fn price_option_chain(
-    s: f64,
-    strikes: Vec<f64>,
-    tau: f64,
-    r: f64,
-    sigma: f64
-) -> PyResult<(Vec<f64>, Vec<f64>)> {
-    // Input validation
-    if s <= 0.0 || tau <= 0.0 || sigma <= 0.0 {
-        return Err(pyo3::exceptions::PyValueError::new_err(
-            "Spot, time, and volatility must be positive"
-        ));
-    }
-    
-    // Pre-compute common terms for efficiency
-    let sigma_sqrt_tau = sigma * tau.sqrt();
-    let r_plus_half_sigma_sq_tau = (r + 0.5 * sigma * sigma) * tau;
-    let discount = (-r * tau).exp();
-    
-    // Use parallel processing for large option chains
-    let (calls, puts) = if strikes.len() > 50 {
-        let results: Vec<(f64, f64)> = strikes.par_iter()
-            .map(|&k| {
-                if k <= 0.0 {
-                    (0.0, 0.0)  // Invalid strike returns zeros
-                } else {
-                    let log_s_k = (s / k).ln();
-                    let d1 = (log_s_k + r_plus_half_sigma_sq_tau) / sigma_sqrt_tau;
-                    let d2 = d1 - sigma_sqrt_tau;
-                    
-                    let n_d1 = fast_normal_cdf(d1);
-                    let n_d2 = fast_normal_cdf(d2);
-                    
-                    let call_price = s * n_d1 - k * discount * n_d2;
-                    let put_price = call_price - s + k * discount;
-                    
-                    (call_price, put_price)
-                }
-            })
-            .collect();
-        
-        let calls: Vec<f64> = results.iter().map(|(c, _)| *c).collect();
-        let puts: Vec<f64> = results.iter().map(|(_, p)| *p).collect();
-        (calls, puts)
-    } else {
-        // Sequential processing for small chains
-        let mut calls = Vec::with_capacity(strikes.len());
-        let mut puts = Vec::with_capacity(strikes.len());
-        
-        for &k in &strikes {
-            if k <= 0.0 {
-                calls.push(0.0);
-                puts.push(0.0);
-            } else {
-                let log_s_k = (s / k).ln();
-                let d1 = (log_s_k + r_plus_half_sigma_sq_tau) / sigma_sqrt_tau;
-                let d2 = d1 - sigma_sqrt_tau;
-                
-                let n_d1 = fast_normal_cdf(d1);
-                let n_d2 = fast_normal_cdf(d2);
-                
-                let call_price = s * n_d1 - k * discount * n_d2;
-                let put_price = call_price - s + k * discount;
-                
-                calls.push(call_price);
-                puts.push(put_price);
-            }
+/// (call, put) at each strike. An error names the first strike or yield that cannot be used.
+fn chain(s: f64, strikes: &[f64], tau: f64, r: f64, sigma: f64, q: &Yield) -> Priced {
+    let err = |m: String| Err(pyo3::exceptions::PyValueError::new_err(m));
+    if let Yield::Each(v) = q {
+        if v.len() != strikes.len() {
+            return err(format!("{} strikes but {} dividend yields", strikes.len(), v.len()));
         }
-        
-        (calls, puts)
+    }
+    let q_at = |i: usize| match q {
+        Yield::One(x) => *x,
+        Yield::Each(v) => v[i],
     };
-    
-    Ok((calls, puts))
+    for (i, &k) in strikes.iter().enumerate() {
+        if !(k.is_finite() && k > 0.0) {
+            return err(format!("strike {i} is not a positive number"));
+        }
+        validate_inputs(s, k, tau, r, sigma, q_at(i))
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("strike {i}: {e}")))?;
+    }
+    let one = |i: usize| {
+        let (k, adj) = (strikes[i], s * (-q_at(i) * tau).exp());
+        (price_call_internal(adj, k, tau, r, sigma), price_put_internal(adj, k, tau, r, sigma))
+    };
+    // Threads cost more than they save on a short list.
+    Ok(if strikes.len() > 100 {
+        (0..strikes.len()).into_par_iter().map(one).collect()
+    } else {
+        (0..strikes.len()).map(one).collect()
+    })
+}
+
+/// Call prices at many strikes; `q` is one yearly dividend yield or one per strike.
+#[pyfunction]
+#[pyo3(signature = (s, strikes, tau, r, sigma, q=Yield::One(0.0)))]
+pub fn price_calls_batch(s: f64, strikes: Vec<f64>, tau: f64, r: f64, sigma: f64, q: Yield) -> PyResult<Vec<f64>> {
+    Ok(chain(s, &strikes, tau, r, sigma, &q)?.into_iter().map(|x| x.0).collect())
+}
+
+/// Put prices at many strikes; `q` is one yearly dividend yield or one per strike.
+#[pyfunction]
+#[pyo3(signature = (s, strikes, tau, r, sigma, q=Yield::One(0.0)))]
+pub fn price_puts_batch(s: f64, strikes: Vec<f64>, tau: f64, r: f64, sigma: f64, q: Yield) -> PyResult<Vec<f64>> {
+    Ok(chain(s, &strikes, tau, r, sigma, &q)?.into_iter().map(|x| x.1).collect())
+}
+
+/// (calls, puts) at many strikes; `q` is one yearly dividend yield or one per strike.
+#[pyfunction]
+#[pyo3(signature = (s, strikes, tau, r, sigma, q=Yield::One(0.0)))]
+pub fn price_option_chain(s: f64, strikes: Vec<f64>, tau: f64, r: f64, sigma: f64, q: Yield) -> PyResult<(Vec<f64>, Vec<f64>)> {
+    Ok(chain(s, &strikes, tau, r, sigma, &q)?.into_iter().unzip())
 }

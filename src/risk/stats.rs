@@ -261,6 +261,53 @@ pub fn simulated_var(
     (hs, parametric)
 }
 
+/// Smallest eigenvalue of a symmetric matrix (cyclic Jacobi rotations, at most 100 sweeps).
+///
+/// Below zero no set of assets can have these correlations (Taleb, *Dynamic Hedging*, p. 457).
+pub fn min_eigenvalue(m: &[Vec<f64>]) -> Result<f64, String> {
+    let n = m.len();
+    if n == 0 || m.iter().any(|r| r.len() != n || r.iter().any(|x| !x.is_finite())) {
+        return Err("the matrix must be square and finite".into());
+    }
+    let mut a = m.to_vec();
+    for i in 0..n {
+        for j in 0..i {
+            if (a[i][j] - a[j][i]).abs() > 1e-9 * (1.0 + a[i][j].abs()) {
+                return Err("the matrix is not symmetric".into());
+            }
+        }
+    }
+    let scale: f64 = a.iter().flatten().map(|x| x * x).sum::<f64>().max(f64::MIN_POSITIVE);
+    for _ in 0..100 {
+        let off: f64 = (0..n).flat_map(|i| (0..i).map(move |j| (i, j))).map(|(i, j)| a[i][j] * a[i][j]).sum();
+        if off <= 1e-30 * scale {
+            return Ok((0..n).map(|i| a[i][i]).fold(f64::INFINITY, f64::min));
+        }
+        for p in 0..n {
+            for q in p + 1..n {
+                if a[p][q] == 0.0 {
+                    continue;
+                }
+                let th = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+                let t = 1.0_f64.copysign(th) / (th.abs() + (th * th + 1.0).sqrt());
+                let c = 1.0 / (t * t + 1.0).sqrt();
+                let s = t * c;
+                for row in a.iter_mut() {
+                    let (x, y) = (row[p], row[q]);
+                    row[p] = c * x - s * y;
+                    row[q] = s * x + c * y;
+                }
+                for k in 0..n {
+                    let (x, y) = (a[p][k], a[q][k]);
+                    a[p][k] = c * x - s * y;
+                    a[q][k] = s * x + c * y;
+                }
+            }
+        }
+    }
+    Err("the eigenvalues did not converge".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,4 +436,20 @@ pub fn probable_split(returns: &[f64]) -> Option<(usize, f64)> {
             .any(|&k| ((g * k) - 1.0).abs() <= 0.01 || ((g / k) - 1.0).abs() <= 0.01)
             .then_some((i, r))
     })
+}
+
+#[cfg(test)]
+mod eigen_tests {
+    use super::min_eigenvalue;
+
+    #[test]
+    fn impossible_correlations_have_a_negative_eigenvalue() {
+        // Equal correlation ρ of n names: 1 − ρ and 1 + (n − 1)ρ.
+        let eq = |n: usize, r: f64| (0..n).map(|i| (0..n).map(|j| if i == j { 1.0 } else { r }).collect()).collect::<Vec<Vec<f64>>>();
+        assert!((min_eigenvalue(&eq(5, 0.3)).unwrap() - 0.7).abs() < 1e-12);
+        assert!((min_eigenvalue(&eq(4, -0.5)).unwrap() + 0.5).abs() < 1e-12);
+        // A with B .9, B with C .9, A with C −.9 cannot be.
+        assert!(min_eigenvalue(&[vec![1.0, 0.9, -0.9], vec![0.9, 1.0, 0.9], vec![-0.9, 0.9, 1.0]]).unwrap() < -0.7);
+        assert!(min_eigenvalue(&[vec![1.0, 0.2], vec![0.3, 1.0]]).is_err());
+    }
 }

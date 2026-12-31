@@ -145,6 +145,7 @@ mod tests {
             implied_vol: None,
             underlying_price: None,
             dividend_yield: None,
+            pricing: None,
         };
         let c = opt(105.0, Right::Call);
         let mut quotes = BTreeMap::from([("X".to_string(), q(100.0)), (c.symbol.clone(), q(2.0))]);

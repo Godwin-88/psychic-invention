@@ -140,6 +140,21 @@ pub struct Quote {
     /// Continuous dividend yield of the underlying, for option Greeks.
     #[serde(default)]
     pub dividend_yield: Option<f64>,
+    /// How the option is priced (rules 4). Without it: the formula and defaults of rules 1 to 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<OptionPricing>,
+}
+
+/// The market data an option is priced with, the same for the gate, the chain and every screen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OptionPricing {
+    /// Continuous rate for the option's own maturity.
+    pub rate: f64,
+    /// (years from the decision to the ex-date, cash per share).
+    #[serde(default)]
+    pub dividends: Vec<(f64, f64)>,
+    #[serde(default)]
+    pub american: bool,
 }
 
 impl Quote {
@@ -342,6 +357,8 @@ pub struct MarketContext {
     /// Open interest in contracts, by option symbol.
     pub open_interest: BTreeMap<String, f64>,
     pub sessions_to_expiry: BTreeMap<String, f64>,
+    /// Option quotes that failed a test (`quotes::check`) → why. From rules 4 on they stop new risk.
+    pub quote_problems: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
