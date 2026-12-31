@@ -2,8 +2,10 @@
 //!
 //! Hull, *Options, Futures and Other Derivatives*, ch. 11 (bounds and parity) and 12 (spreads); Taleb,
 //! *Dynamic Hedging*, ch. 1 (ranking rules). Every rule is applied to prices one could trade at: buy at
-//! the ask, sell at the bid. A quote that breaks one is marked "do not use" together with the quotes it
-//! was compared with. It is not called an arbitrage: the quotes may be of different moments.
+//! the ask, sell at the bid. A broken rule names two or three quotes and not the wrong one among them, so
+//! the quote that breaks the most rules is marked "do not use", the rest is tested again without it, and so
+//! on. Quotes that break equally many are all marked: nothing tells which of them is right.
+//! It is not called an arbitrage: the quotes may be of different moments.
 //!
 //! "A straddle is worth at least any strangle around it in the same expiry" follows from calls falling and
 //! puts rising with the strike, so it needs no rule of its own (tested below).
@@ -63,28 +65,24 @@ pub struct Checked {
 }
 
 const EPS: f64 = 1e-9;
+const PASSES: usize = 40;
 
-pub fn check(ch: &Chain) -> Result<BTreeMap<String, Checked>, String> {
-    if !(ch.spot.is_finite() && ch.spot > 0.0 && ch.spot_slack >= 0.0) {
-        return Err("the spot must be positive".into());
-    }
-    let mut bad: BTreeMap<String, String> = BTreeMap::new();
-    let mut mark = |rows: &[&Row], why: String| {
+fn two_sided(r: &Row) -> bool {
+    r.bid.is_finite() && r.ask.is_finite() && r.bid > 0.0 && r.ask > r.bid && r.strike > 0.0
+}
+
+/// How many rules each remaining quote breaks, with the first reason.
+fn broken(ch: &Chain, bad: &BTreeMap<String, String>) -> BTreeMap<String, (usize, String)> {
+    let mut hits: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let mut mark = |rows: &[&Row], why: &dyn Fn() -> String| {
         for r in rows {
-            bad.entry(r.symbol.clone()).or_insert_with(|| why.clone());
+            hits.entry(r.symbol.clone()).or_insert_with(|| (0, why())).0 += 1;
         }
     };
-    let two_sided = |r: &Row| r.bid.is_finite() && r.ask.is_finite() && r.bid > 0.0 && r.ask > r.bid && r.strike > 0.0;
+    let good = |r: &Row| two_sided(r) && !bad.contains_key(&r.symbol);
     for e in &ch.expiries {
-        for r in &e.rows {
-            if !(r.bid.is_finite() && r.bid > 0.0) {
-                mark(&[r], "no bid".into());
-            } else if !(r.ask.is_finite() && r.ask > r.bid) {
-                mark(&[r], "the ask is not above the bid".into());
-            }
-        }
         for right in [Right::Call, Right::Put] {
-            let mut rs: Vec<&Row> = e.rows.iter().filter(|r| r.right == right && two_sided(r)).collect();
+            let mut rs: Vec<&Row> = e.rows.iter().filter(|r| r.right == right && good(r)).collect();
             rs.sort_by(|a, b| a.strike.total_cmp(&b.strike));
             let n = rs.len();
             for i in 0..n {
@@ -92,35 +90,30 @@ pub fn check(ch: &Chain) -> Result<BTreeMap<String, Checked>, String> {
                     // `dear` must be worth at least `cheap`, and at most the gap between the strikes more.
                     let (dear, cheap) = if right == Right::Call { (rs[i], rs[j]) } else { (rs[j], rs[i]) };
                     if dear.ask < cheap.bid - EPS {
-                        mark(&[dear, cheap], format!("strikes {} and {} are in the wrong order", rs[i].strike, rs[j].strike));
+                        mark(&[dear, cheap], &|| format!("strikes {} and {} are in the wrong order", rs[i].strike, rs[j].strike));
                     }
                     if dear.bid - cheap.ask > rs[j].strike - rs[i].strike + EPS {
-                        mark(&[dear, cheap], format!("the spread {}/{} costs more than it can pay", rs[i].strike, rs[j].strike));
+                        mark(&[dear, cheap], &|| format!("the spread {}/{} costs more than it can pay", rs[i].strike, rs[j].strike));
                     }
                 }
             }
             // Convex in strike: no middle strike sells for more than the line between two others costs.
             for m in 1..n.saturating_sub(1) {
-                let mut worst: Option<(f64, usize, usize)> = None;
                 for a in 0..m {
                     for b in m + 1..n {
                         let w = (rs[b].strike - rs[m].strike) / (rs[b].strike - rs[a].strike);
-                        let edge = rs[m].bid - w * rs[a].ask - (1.0 - w) * rs[b].ask;
-                        if edge > EPS && worst.is_none_or(|x| edge > x.0) {
-                            worst = Some((edge, a, b));
+                        if rs[m].bid - w * rs[a].ask - (1.0 - w) * rs[b].ask > EPS {
+                            mark(&[rs[m], rs[a], rs[b]], &|| format!("the butterfly {}/{}/{} costs less than nothing", rs[a].strike, rs[m].strike, rs[b].strike));
                         }
                     }
-                }
-                if let Some((_, a, b)) = worst {
-                    mark(&[rs[a], rs[m], rs[b]], format!("the butterfly {}/{}/{} costs less than nothing", rs[a].strike, rs[m].strike, rs[b].strike));
                 }
             }
         }
         // Parity: S − PV(D) − K ≤ C − P ≤ S − K·e^(−rT) for American options, equality for European.
         let pv: f64 = e.dividends.iter().filter(|(t, _)| *t > 0.0 && *t <= e.tau).map(|(t, d)| d * (-e.rate * t).exp()).sum();
         let fwd = (ch.spot - pv) * (-ch.dividend_yield * e.tau).exp();
-        for c in e.rows.iter().filter(|r| r.right == Right::Call && two_sided(r)) {
-            let Some(p) = e.rows.iter().find(|r| r.right == Right::Put && r.strike == c.strike && two_sided(r)) else { continue };
+        for c in e.rows.iter().filter(|r| r.right == Right::Call && good(r)) {
+            let Some(p) = e.rows.iter().find(|r| r.right == Right::Put && r.strike == c.strike && good(r)) else { continue };
             let gap = 0.5 * (c.bid + c.ask - p.bid - p.ask);
             let slack = 0.5 * (c.ask - c.bid + p.ask - p.bid) + ch.spot_slack + EPS;
             let pvk = c.strike * (-e.rate * e.tau).exp();
@@ -128,7 +121,7 @@ pub fn check(ch: &Chain) -> Result<BTreeMap<String, Checked>, String> {
             let (x, y) = if ch.american { (fwd - c.strike, ch.spot - pvk) } else { (fwd - pvk, fwd - pvk) };
             let (low, high) = (x.min(y), x.max(y));
             if gap < low - slack || gap > high + slack {
-                mark(&[c, p], format!("call and put at {} do not agree with the stock at {:.2}", c.strike, ch.spot));
+                mark(&[c, p], &|| format!("call and put at {} do not agree with the stock at {:.2}", c.strike, ch.spot));
             }
         }
     }
@@ -137,18 +130,45 @@ pub fn check(ch: &Chain) -> Result<BTreeMap<String, Checked>, String> {
     es.sort_by(|a, b| a.tau.total_cmp(&b.tau));
     for (i, near) in es.iter().enumerate() {
         for far in &es[i + 1..] {
-            for r in near.rows.iter().filter(|r| two_sided(r)) {
+            for r in near.rows.iter().filter(|r| good(r)) {
                 if !ch.american && (r.right == Right::Put || ch.dividend_yield > 0.0 || !far.dividends.is_empty()) {
                     continue;
                 }
-                if let Some(l) = far.rows.iter().find(|x| x.right == r.right && x.strike == r.strike && two_sided(x)) {
+                if let Some(l) = far.rows.iter().find(|x| x.right == r.right && x.strike == r.strike && good(x)) {
                     if l.ask < r.bid - EPS {
-                        mark(&[r, l], format!("the longer option at {} is cheaper than the shorter one", r.strike));
+                        mark(&[r, l], &|| format!("the longer option at {} is cheaper than the shorter one", r.strike));
                     }
                 }
             }
         }
     }
+    hits
+}
+
+/// The quotes that must not be used, with the reason. Needs no model.
+fn faults(ch: &Chain) -> BTreeMap<String, String> {
+    let mut bad: BTreeMap<String, String> = BTreeMap::new();
+    for r in ch.expiries.iter().flat_map(|e| &e.rows) {
+        if !(r.bid.is_finite() && r.bid > 0.0) {
+            bad.insert(r.symbol.clone(), "no bid".into());
+        } else if !(r.ask.is_finite() && r.ask > r.bid) {
+            bad.insert(r.symbol.clone(), "the ask is not above the bid".into());
+        }
+    }
+    for pass in 1..=PASSES {
+        let hits = broken(ch, &bad);
+        let Some(most) = hits.values().map(|(n, _)| *n).max() else { break };
+        // Out of passes: a chain this inconsistent is refused wherever it still breaks a rule.
+        bad.extend(hits.into_iter().filter(|(_, (n, _))| *n == most || pass == PASSES).map(|(s, (_, why))| (s, why)));
+    }
+    bad
+}
+
+pub fn check(ch: &Chain) -> Result<BTreeMap<String, Checked>, String> {
+    if !(ch.spot.is_finite() && ch.spot > 0.0 && ch.spot_slack >= 0.0) {
+        return Err("the spot must be positive".into());
+    }
+    let bad = faults(ch);
     let rows: Vec<(&Expiry, &Row)> = ch.expiries.iter().flat_map(|e| e.rows.iter().map(move |r| (e, r))).collect();
     Ok(rows
         .par_iter()
@@ -268,6 +288,24 @@ mod tests {
         let out = check(&c).unwrap();
         assert_eq!((why(&out, "0.4Call100").as_str(), out["0.4Call100"].iv), ("no bid", None));
         assert!(why(&out, "0.4Call105").contains("not above the bid"));
+    }
+
+    #[test]
+    fn one_wrong_quote_does_not_condemn_its_neighbours() {
+        let clean = chain(true);
+        let moved = |which: &[(&str, f64)]| {
+            let mut c = clean.clone();
+            for (s, by) in which {
+                let r = row(&mut c, s);
+                r.bid += by;
+                r.ask += by;
+            }
+            faults(&c).into_keys().collect::<Vec<_>>()
+        };
+        for (s, by) in [("0.4Call100", 3.0), ("0.4Call100", -3.0), ("0.4Put100", 0.45), ("0.15Put110", 4.0), ("0.4Call85", 1.0)] {
+            assert_eq!(moved(&[(s, by)]), [s], "{by}");
+        }
+        assert_eq!(moved(&[("0.4Call90", 3.0), ("0.4Put107.5", 3.0)]), ["0.4Call90", "0.4Put107.5"]);
     }
 
     #[test]
