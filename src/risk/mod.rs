@@ -8,12 +8,14 @@ pub mod breakers;
 pub mod costs;
 pub mod gateway;
 pub mod hedge;
+pub mod open_orders;
 pub mod payoff;
 pub mod recon;
 pub mod sizing;
 pub mod stats;
 pub mod topography;
 pub mod types;
+pub mod valuation;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -74,6 +76,13 @@ pub fn risk_cost_json(request: &str) -> PyResult<String> {
     let req: costs::CostRequest = parse("cost request", request)?;
     let c = costs::estimate(&req).map_err(PyValueError::new_err)?;
     dump(&c)
+}
+
+/// Net worth at exit prices, and whether it can be relied on. JSON in, JSON out.
+#[pyfunction]
+pub fn risk_value_json(request: &str) -> PyResult<String> {
+    let req: valuation::ValuationRequest = parse("valuation request", request)?;
+    dump(&valuation::value(&req).map_err(PyValueError::new_err)?)
 }
 
 /// Whether the drawdown / daily-loss state should latch the kill switch.

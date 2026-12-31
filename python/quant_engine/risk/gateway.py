@@ -191,6 +191,28 @@ class Holding:
         }
 
 
+@dataclass(frozen=True)
+class OpenOrder:
+    """The unfilled part of an order that was accepted and may still fill."""
+
+    client_order_id: str
+    instrument: Instrument
+    side: Side
+    quantity: float
+    limit_price: Optional[float] = None
+    package: Optional[str] = None  # legs of one package fill together
+
+    def to_dict(self) -> dict:
+        return {
+            "client_order_id": self.client_order_id,
+            "package": self.package,
+            "instrument": self.instrument.to_dict(),
+            "side": self.side,
+            "quantity": float(self.quantity),
+            "limit_price": self.limit_price,
+        }
+
+
 @dataclass
 class PortfolioSnapshot:
     equity: float
@@ -204,13 +226,15 @@ class PortfolioSnapshot:
     kill_switch: bool = False
     kill_switch_reason: Optional[str] = None
     today: Optional[date] = None
+    open_orders: Sequence[OpenOrder] = ()
+    value_unknown: Optional[str] = None  # why `equity` cannot be relied on
 
     def holding_list(self) -> List[Holding]:
         h = self.holdings
         return list(h.values()) if isinstance(h, Mapping) else list(h)
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "equity": float(self.equity),
             "holdings": [h.to_dict() for h in self.holding_list()],
             "peak_equity": self.peak_equity,
@@ -223,6 +247,11 @@ class PortfolioSnapshot:
             "kill_switch_reason": self.kill_switch_reason,
             "today": self.today.isoformat() if self.today else None,
         }
+        if self.open_orders:
+            d["open_orders"] = [o.to_dict() for o in self.open_orders]
+        if self.value_unknown:
+            d["value_unknown"] = self.value_unknown
+        return d
 
 
 @dataclass
@@ -394,6 +423,16 @@ def evaluate(
 ) -> RiskDecision:
     """Run every pre-trade check on one order, or on a package (`order` + `legs`)."""
     return evaluate_request(build_request(order, portfolio, quotes, limits, now, legs))
+
+
+def value_book(request: Mapping[str, Any]) -> Dict[str, Any]:
+    """Net worth at exit prices (Rust `risk::valuation`): {equity, unknown, marks}.
+
+    `request`: cash, positions [{symbol, asset_class, quantity (signed), multiplier, quote,
+    last {price, ts}, doubt {price, ts}}], now, market_open, last_close, params. `unknown`
+    says why the value cannot be relied on: no good quote, or a jump seen only once.
+    """
+    return json.loads(_core.risk_value_json(json.dumps(request, allow_nan=True)))
 
 
 def default_limits() -> Dict[str, Any]:

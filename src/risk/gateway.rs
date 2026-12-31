@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 
+use super::open_orders::{worst_abs, OpenBook};
 use super::stats::{delta_normal_var, historical_var_es, probable_split, simulated_var};
 use super::topography::extremes;
 use super::types::*;
@@ -184,6 +185,7 @@ fn market_checks(
     ctx: &MarketContext,
     package: &[&OrderProposal],
     post_qtys: &[f64],
+    open: &OpenBook,
     book: &Book,
     quotes: &BTreeMap<String, Quote>,
     limits: &RiskLimits,
@@ -227,7 +229,21 @@ fn market_checks(
     unds.dedup();
     for und in unds {
         let Some(e) = post.get(und) else { continue };
-        let before = pre.get(und).map(|p| p.up).unwrap_or(0.0);
+        // Open sales of the cover, and open short calls, count as filled.
+        let (mut calls, mut up) = (0.0, 0.0);
+        for u in &open.units {
+            let legs = u.parts.iter().map(|p| (p.inst, p.qty));
+            if let Some(x) = extremes(legs, quotes).get(und) {
+                calls += x.calls.min(0.0);
+                up += x.up.min(0.0);
+            }
+        }
+        let e = &super::topography::Extremes {
+            calls: e.calls + calls,
+            up: e.up + up,
+            ..e.clone()
+        };
+        let before = pre.get(und).map(|p| p.up).unwrap_or(0.0) + up;
         let uncovered = e.calls < 0.0 && e.up < -1e-9 && e.up < before;
         c.add(
             if package.iter().any(|o| o.instrument.underlying() != und) {
@@ -282,6 +298,7 @@ fn market_checks(
         let held = after - o.signed_qty();
         let reduces = after.abs() < held.abs() && held * after >= 0.0;
         let left = ctx.sessions_to_expiry.get(sym).copied();
+        let size = worst_abs(after, open.quantity(sym));
         if o.instrument.asset_class == AssetClass::Option
             && !reduces
             && left.is_some_and(|n| n < 0.0)
@@ -309,7 +326,7 @@ fn market_checks(
             AssetClass::Event => continue, // sized against its own order book by the venue
             AssetClass::Option => {
                 let oi = ctx.open_interest.get(sym).copied().filter(|x| positive(*x));
-                let share = oi.map_or(f64::INFINITY, |x| after.abs() / x);
+                let share = oi.map_or(f64::INFINITY, |x| size / x);
                 (
                     "open_interest",
                     share,
@@ -322,9 +339,7 @@ fn market_checks(
             }
             _ => {
                 let v = ctx.volume.get(sym).copied().filter(|x| positive(*x));
-                let days = v.map_or(f64::INFINITY, |x| {
-                    after.abs() / (limits.exit_participation * x)
-                });
+                let days = v.map_or(f64::INFINITY, |x| size / (limits.exit_participation * x));
                 (
                     "exit_days",
                     days,
@@ -361,6 +376,10 @@ fn market_checks(
 /// the gross premium Σ|qᵢ|·pxᵢ·mᵢ (conservative: a spread's net debit is less).
 /// It is risk-reducing only if every leg reduces its position.
 ///
+/// Orders on their way (`portfolio.open_orders`) count in every limit at their worst
+/// combination (`open_orders`), and two exits together cannot sell more than is held.
+/// When the value of the book is unknown (`valuation`), only exits pass.
+///
 /// Event (binary) contracts pay 1 per contract or nothing. Their price must be
 /// in (0, 1); they are charged at their worst-case loss (p·q for a long,
 /// (1 − p)·|q| for a short) in the VaR budget and in concentration, because
@@ -379,6 +398,7 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     let mut c = Checks(Vec::new());
     let today = today_days(portfolio, now);
     let package: Vec<&OrderProposal> = std::iter::once(order).chain(legs.iter()).collect();
+    let open = OpenBook::new(&portfolio.open_orders, quotes, limits, today);
     let multi = package.len() > 1;
     let tag = |name: &str, o: &OrderProposal| {
         if multi {
@@ -602,13 +622,55 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
             .map(|h| h.quantity)
             .sum();
         let post = pre + o.signed_qty();
-        risk_reducing &= post.abs() < pre.abs() && pre * post >= 0.0;
+        let exit = post.abs() < pre.abs() && pre * post >= 0.0;
+        // Orders already closing this position have first claim on it.
+        let (sells, buys) = open.quantity(sym);
+        let closing = if pre > 0.0 { sells } else { buys };
+        let over = exit && (post + closing) * pre.signum() < -1e-9;
+        if over {
+            c.add(
+                &tag("exit_quantity", o),
+                false,
+                format!(
+                    "{:.4} of {:.4} held are already being closed by open orders",
+                    closing.abs(),
+                    pre.abs()
+                ),
+                Some(closing.abs() + o.quantity),
+                Some(pre.abs()),
+            );
+        }
+        risk_reducing &= exit && !over;
         post_qtys.push(post);
+    }
+    if let Some(why) = &portfolio.value_unknown {
+        c.add(
+            "book_value",
+            risk_reducing,
+            format!("the value of the book is not known: {why}"),
+            None,
+            None,
+        );
+    }
+    if !open.missing.is_empty() {
+        c.add(
+            "open_order_prices",
+            risk_reducing,
+            format!("no price for open orders in {}", open.missing.join(", ")),
+            None,
+            None,
+        );
     }
     for (i, o) in package.iter().enumerate() {
         let inst = &o.instrument;
+        let (sells, _) = open.quantity(&inst.symbol);
         let post = post_qtys[i];
-        if inst.asset_class == AssetClass::Event && post < 0.0 {
+        let low = if o.side == Side::Sell && !risk_reducing {
+            post + sells
+        } else {
+            post
+        };
+        if inst.asset_class == AssetClass::Event && low < 0.0 {
             c.add(
                 &tag("no_short", o),
                 false,
@@ -616,7 +678,7 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
                 None,
                 None,
             );
-        } else if !limits.allow_short && post < 0.0 && inst.asset_class != AssetClass::Option {
+        } else if !limits.allow_short && low < 0.0 && inst.asset_class != AssetClass::Option {
             c.add(
                 &tag("no_short", o),
                 false,
@@ -625,7 +687,7 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
                 None,
             );
         }
-        let pos_notional = post.abs() * exps[i].price * inst.multiplier();
+        let pos_notional = open.notional(&inst.symbol, post * exps[i].price * inst.multiplier());
         c.add(
             &tag("position_notional", o),
             risk_reducing || pos_notional <= limits.max_position_notional,
@@ -661,6 +723,10 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
             .or_insert((&o.instrument, 0.0, 0.0))
             .2 += o.signed_qty();
     }
+    let coming = open.instruments();
+    for (sym, (inst, _)) in &coming {
+        book.entry(sym).or_insert((inst, 0.0, 0.0));
+    }
 
     let mut gross = 0.0;
     let mut delta_post: BTreeMap<String, f64> = BTreeMap::new();
@@ -675,7 +741,8 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     for (hsym, (hinst, pre, post)) in &book {
         let e = match package.iter().position(|o| o.instrument.symbol == *hsym) {
             Some(i) => Some(exps[i]),
-            None => instrument_exposure(hinst, quotes, limits, today),
+            None => instrument_exposure(hinst, quotes, limits, today)
+                .or_else(|| coming.get(hsym).map(|x| x.1)),
         };
         let Some(e) = e else {
             if *post != 0.0 || *pre != 0.0 {
@@ -684,7 +751,7 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
             continue;
         };
         let m = hinst.multiplier();
-        let g = post.abs() * e.price * m;
+        let g = open.notional(hsym, post * e.price * m);
         gross += g;
         if let Some(s) = sector_of(hinst) {
             *sector_gross.entry(s.to_string()).or_default() += g;
@@ -697,9 +764,11 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
                     -q * (1.0 - e.price) * m
                 }
             };
-            event_loss_pre += worst(*pre);
-            event_loss_post += worst(*post);
-            event_loss.insert(hsym.to_string(), worst(*post));
+            let (sells, buys) = open.quantity(hsym);
+            let most = |q: f64| worst(q).max(worst(q + sells)).max(worst(q + buys));
+            event_loss_pre += most(*pre);
+            event_loss_post += most(*post);
+            event_loss.insert(hsym.to_string(), most(*post));
             continue;
         }
         let und = hinst.underlying().to_string();
@@ -713,7 +782,8 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     if !missing.is_empty() {
         c.add(
             "portfolio_prices",
-            false,
+            // From rules 3 on, a missing price of another holding does not stop an exit.
+            risk_reducing && context.as_ref().is_some_and(|x| x.rules >= 3),
             format!("no price for held {}", missing.join(", ")),
             None,
             None,
@@ -743,7 +813,16 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         let exposure = if event {
             event_loss.get(und).copied().unwrap_or(0.0)
         } else {
-            delta_post.get(und).copied().unwrap_or(0.0).abs()
+            worst_abs(
+                delta_post.get(und).copied().unwrap_or(0.0),
+                open.push(|p| {
+                    if p.inst.underlying() == und {
+                        p.qty * p.exp.dollar_delta
+                    } else {
+                        0.0
+                    }
+                }),
+            )
         };
         let conc = exposure / equity;
         let name = if multi && package.iter().any(|o| o.instrument.underlying() != und) {
@@ -781,7 +860,23 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
             );
         }
     }
-    let net_delta: f64 = delta_post.values().sum();
+    let additive = |f: &dyn Fn(&super::open_orders::Part) -> f64| {
+        open.push(|p| match p.inst.asset_class {
+            AssetClass::Event => 0.0,
+            _ => p.qty * f(p),
+        })
+    };
+    // The signed figure furthest from zero; without open orders, the figure itself.
+    let furthest = |x: f64, (down, up): (f64, f64)| {
+        if (x + down).abs() > (x + up).abs() {
+            x + down
+        } else {
+            x + up
+        }
+    };
+    let net_delta = furthest(delta_post.values().sum(), additive(&|p| p.exp.dollar_delta));
+    let vega = furthest(vega, additive(&|p| p.exp.vega));
+    let gamma = furthest(gamma, additive(&|p| p.exp.dollar_gamma));
     c.add(
         "dollar_delta",
         risk_reducing || net_delta.abs() <= limits.max_abs_dollar_delta,
@@ -808,7 +903,18 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     // split: a 2:1 split read as a −50% day overstates historical VaR, and a
     // reverse split as a +100% day hides short risk.
     let rh = &portfolio.returns_history;
-    let bad: Vec<String> = delta_post
+    // Every name that can be in the book, with its largest possible size.
+    let (mut delta_all, mut gamma_all) = (delta_post.clone(), gamma_post.clone());
+    for p in open.units.iter().flat_map(|u| &u.parts) {
+        if p.inst.asset_class != AssetClass::Event {
+            let u = p.inst.underlying().to_string();
+            let d = delta_all.entry(u.clone()).or_default();
+            *d = d.abs() + (p.qty * p.exp.dollar_delta).abs();
+            let g = gamma_all.entry(u).or_default();
+            *g = g.abs() + (p.qty * p.exp.dollar_gamma).abs();
+        }
+    }
+    let bad: Vec<String> = delta_all
         .keys()
         .filter_map(|u| {
             rh.get(u)
@@ -834,36 +940,38 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     // contracts add their worst-case loss.
     let conf = limits.var_confidence;
     let fb = limits.fallback_daily_vol;
-    let (hs_post, hs_pre, par_post, par_pre) = match context {
-        None => (
-            historical_var_es(&delta_post, &gamma_post, rh, conf),
-            historical_var_es(&delta_pre, &gamma_pre, rh, conf),
-            delta_normal_var(&delta_post, rh, fb, conf),
-            delta_normal_var(&delta_pre, rh, fb, conf),
-        ),
-        Some(ctx) => {
-            market_checks(
-                &mut c,
-                ctx,
-                &package,
-                &post_qtys,
-                &book,
-                quotes,
-                limits,
-                &delta_post,
-                &gamma_post,
-                rh,
-                risk_reducing,
-                today,
-                &tag,
-            );
-            let post = simulated_var(&delta_post, &gamma_post, rh, &ctx.proxies, fb, conf);
-            let pre = simulated_var(&delta_pre, &gamma_pre, rh, &ctx.proxies, fb, conf);
-            (post.0, pre.0, post.1, pre.1)
-        }
+    if let Some(ctx) = context {
+        market_checks(
+            &mut c,
+            ctx,
+            &package,
+            &post_qtys,
+            &open,
+            &book,
+            quotes,
+            limits,
+            &delta_all,
+            &gamma_all,
+            rh,
+            risk_reducing,
+            today,
+            &tag,
+        );
+    }
+    let var = |d: &BTreeMap<String, f64>, g: &BTreeMap<String, f64>| {
+        let (hs, par) = match context {
+            None => (
+                historical_var_es(d, g, rh, conf),
+                delta_normal_var(d, rh, fb, conf),
+            ),
+            Some(ctx) => simulated_var(d, g, rh, &ctx.proxies, fb, conf),
+        };
+        (par.max(hs.map(|x| x.0).unwrap_or(0.0)), (hs, par))
     };
-    let var_post = par_post.max(hs_post.map(|x| x.0).unwrap_or(0.0)) + event_loss_post;
-    let var_pre = par_pre.max(hs_pre.map(|x| x.0).unwrap_or(0.0)) + event_loss_pre;
+    let (worst_post, (hs_post, par_post)) = open.worst(&delta_post, &gamma_post, var);
+    let (worst_pre, _) = open.worst(&delta_pre, &gamma_pre, var);
+    let var_post = worst_post + event_loss_post;
+    let var_pre = worst_pre + event_loss_pre;
     let var_pct = var_post / equity;
     let mut model = match hs_post {
         Some((hv, es)) => format!(
@@ -1326,5 +1434,235 @@ mod tests {
             quantity: 100.0,
         });
         assert!(evaluate(&r).approved, "{}", evaluate(&r).reason);
+    }
+
+    fn open(id: &str, sym: &str, side: Side, qty: f64) -> OpenOrder {
+        OpenOrder {
+            client_order_id: id.into(),
+            package: None,
+            instrument: eq(sym),
+            side,
+            quantity: qty,
+            limit_price: None,
+        }
+    }
+
+    fn held(sym: &str, qty: f64) -> Holding {
+        Holding {
+            instrument: eq(sym),
+            quantity: qty,
+        }
+    }
+
+    fn check<'a>(d: &'a RiskDecision, name: &str) -> &'a CheckResult {
+        d.checks.iter().find(|c| c.name == name).unwrap()
+    }
+
+    fn wide() -> RiskLimits {
+        RiskLimits {
+            max_concentration_pct: 10.0,
+            var_limit_pct: 1.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn resting_buys_use_up_the_position_limit() {
+        // Plan PGR2: six buys of $96,000 against $250,000; the third is refused at $288,000.
+        let mut p = snap();
+        for n in 0..6 {
+            let d = evaluate(&req(order(Side::Buy, 480.0), p.clone(), wide()));
+            assert_eq!(d.approved, n < 2, "order {n}: {}", d.reason);
+            if n == 2 {
+                let v = check(&d, "position_notional").value.unwrap();
+                assert!((v - 288_000.0).abs() < 100.0, "{v}");
+                break;
+            }
+            p.open_orders
+                .push(open(&format!("o{n}"), "AAPL", Side::Buy, 480.0));
+        }
+    }
+
+    #[test]
+    fn a_resting_sale_gives_no_room_for_a_purchase() {
+        let mut p = snap();
+        p.holdings = vec![held("AAPL", 1200.0)];
+        p.open_orders = vec![open("s", "AAPL", Side::Sell, 1000.0)];
+        let d = evaluate(&req(order(Side::Buy, 100.0), p.clone(), wide()));
+        assert_eq!(failed(&d), ["position_notional"]);
+        p.holdings = vec![held("AAPL", 200.0)];
+        assert!(evaluate(&req(order(Side::Buy, 100.0), p, wide())).approved);
+    }
+
+    #[test]
+    fn exits_pass_open_orders_but_cannot_oversell_together() {
+        let mut p = snap();
+        p.holdings = vec![held("AAPL", 100.0)];
+        p.open_orders = vec![
+            open("b", "SPY", Side::Buy, 1e6),
+            open("s", "AAPL", Side::Sell, 60.0),
+        ];
+        let d = evaluate(&req(
+            order(Side::Sell, 40.0),
+            p.clone(),
+            RiskLimits::default(),
+        ));
+        assert!(d.approved && d.risk_reducing, "{}", d.reason);
+        let d = evaluate(&req(order(Side::Sell, 41.0), p.clone(), wide()));
+        assert!(failed(&d).contains(&"exit_quantity".to_string()));
+        // The same for a short being bought back.
+        p.holdings = vec![held("AAPL", -100.0)];
+        p.open_orders = vec![open("b", "AAPL", Side::Buy, 60.0)];
+        assert!(evaluate(&req(order(Side::Buy, 40.0), p.clone(), wide())).approved);
+        assert!(!evaluate(&req(order(Side::Buy, 41.0), p, wide())).approved);
+    }
+
+    #[test]
+    fn an_unknown_value_stops_new_risk_only() {
+        let mut p = snap();
+        p.holdings = vec![held("AAPL", 100.0)];
+        p.value_unknown = Some("SPY has no good price for 16 minutes".into());
+        assert_eq!(
+            failed(&evaluate(&req(order(Side::Buy, 1.0), p.clone(), wide()))),
+            ["book_value"]
+        );
+        assert!(evaluate(&req(order(Side::Sell, 1.0), p, wide())).approved);
+    }
+
+    #[test]
+    fn an_open_order_without_a_price_stops_new_risk_only() {
+        let mut p = snap();
+        p.holdings = vec![held("AAPL", 100.0)];
+        p.open_orders = vec![open("x", "NOPE", Side::Buy, 1.0)];
+        assert_eq!(
+            failed(&evaluate(&req(order(Side::Buy, 1.0), p.clone(), wide()))),
+            ["open_order_prices"]
+        );
+        assert!(evaluate(&req(order(Side::Sell, 1.0), p, wide())).approved);
+    }
+
+    #[test]
+    fn no_open_orders_changes_nothing() {
+        let mut p = snap();
+        p.holdings = vec![held("AAPL", 100.0), held("SPY", -50.0)];
+        let text = serde_json::to_string(&p).unwrap();
+        assert!(!text.contains("open_orders") && !text.contains("value_unknown"));
+        let a = evaluate(&req(
+            order(Side::Buy, 10.0),
+            p.clone(),
+            RiskLimits::default(),
+        ));
+        p.open_orders = vec![open("z", "AAPL", Side::Buy, 0.0)];
+        let b = evaluate(&req(order(Side::Buy, 10.0), p, RiskLimits::default()));
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn worst_var_is_the_worst_over_every_combination() {
+        // Seven open orders in two correlated names: the search equals full enumeration.
+        let mut x = 42u64;
+        let mut rnd = || {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (x >> 33) as f64 / (1u64 << 31) as f64 - 0.5
+        };
+        for _ in 0..40 {
+            let r1: Vec<f64> = (0..300).map(|_| 0.04 * rnd()).collect();
+            let r2: Vec<f64> = r1.iter().map(|a| 0.7 * a + 0.02 * rnd()).collect();
+            let rh = BTreeMap::from([("AAPL".to_string(), r1), ("SPY".to_string(), r2)]);
+            let orders: Vec<OpenOrder> = (0..7)
+                .map(|i| {
+                    let side = if rnd() > 0.0 { Side::Buy } else { Side::Sell };
+                    open(
+                        &i.to_string(),
+                        if i % 2 == 0 { "AAPL" } else { "SPY" },
+                        side,
+                        1.0 + 300.0 * rnd().abs(),
+                    )
+                })
+                .collect();
+            let l = RiskLimits::default();
+            let quotes = qs();
+            let book = OpenBook::new(&orders, &quotes, &l, 0);
+            let base = BTreeMap::from([
+                ("AAPL".to_string(), 1e5 * rnd()),
+                ("SPY".to_string(), 1e5 * rnd()),
+            ]);
+            let none = BTreeMap::new();
+            let var = |d: &BTreeMap<String, f64>, g: &BTreeMap<String, f64>| {
+                let h = historical_var_es(d, g, &rh, 0.99).map_or(0.0, |v| v.0);
+                (h.max(delta_normal_var(d, &rh, 0.03, 0.99)), ())
+            };
+            let mut full = 0.0f64;
+            for mask in 0..(1 << 7) {
+                let mut d = base.clone();
+                for (i, u) in book
+                    .units
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask >> i & 1 == 1)
+                {
+                    let _ = i;
+                    *d.get_mut(u.parts[0].inst.underlying()).unwrap() +=
+                        u.parts[0].qty * u.parts[0].exp.dollar_delta;
+                }
+                full = full.max(var(&d, &none).0);
+            }
+            let found = book.worst(&base, &none, var).0;
+            assert!((found - full).abs() < 1e-6 * full, "{found} against {full}");
+        }
+    }
+
+    #[test]
+    fn the_legs_of_a_package_fill_together() {
+        // A long and a short leg in one package cancel; as two orders each counts alone.
+        let mut a = open("p1", "AAPL", Side::Buy, 1000.0);
+        let mut b = open("p2", "AAPL", Side::Sell, 1000.0);
+        let (q, l) = (qs(), RiskLimits::default());
+        let up = |o: &[OpenOrder]| {
+            OpenBook::new(o, &q, &l, 0)
+                .push(|p| p.qty * p.exp.dollar_delta)
+                .1
+        };
+        assert!(up(&[a.clone(), b.clone()]) > 199_000.0);
+        a.package = Some("p".into());
+        b.package = Some("p".into());
+        assert!(up(&[a, b]) < 200.0);
+    }
+
+    #[test]
+    fn selling_the_cover_leaves_the_calls_uncovered() {
+        let call = Instrument {
+            symbol: "AAPL270115C00220000".into(),
+            asset_class: AssetClass::Option,
+            multiplier: None,
+            option: Some(OptionSpec {
+                underlying: "AAPL".into(),
+                strike: 220.0,
+                expiry: "2027-01-15".into(),
+                right: Right::Call,
+            }),
+            sector: None,
+        };
+        let mut p = snap();
+        p.holdings = vec![held("AAPL", 100.0)];
+        let mut r = req(order(Side::Sell, 1.0), p, wide());
+        r.order.instrument = call;
+        r.quotes
+            .insert("AAPL270115C00220000".into(), quote(5.0, 5.1));
+        r.context = Some(MarketContext {
+            rules: 3,
+            proxies: BTreeMap::from([(
+                "AAPL".to_string(),
+                (0..300).map(|i| 0.01 * (i as f64).sin()).collect(),
+            )]),
+            open_interest: BTreeMap::from([("AAPL270115C00220000".to_string(), 1e5)]),
+            sessions_to_expiry: BTreeMap::from([("AAPL270115C00220000".to_string(), 40.0)]),
+            ..Default::default()
+        });
+        assert!(evaluate(&r).approved, "{}", evaluate(&r).reason);
+        r.portfolio.open_orders = vec![open("s", "AAPL", Side::Sell, 100.0)];
+        assert_eq!(failed(&evaluate(&r)), ["uncovered_calls"]);
     }
 }

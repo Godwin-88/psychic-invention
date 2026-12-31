@@ -182,6 +182,35 @@ pub struct PortfolioSnapshot {
     /// Trading date `YYYY-MM-DD` for option expiries; defaults to the UTC date of `now`.
     #[serde(default)]
     pub today: Option<String>,
+    /// Orders on their way: accepted, submitted, part-filled or of unknown outcome.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_orders: Vec<OpenOrder>,
+    /// Why `equity` cannot be relied on (`valuation`); None when it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_unknown: Option<String>,
+}
+
+/// The unfilled part of an order the book may still have to keep.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenOrder {
+    pub client_order_id: String,
+    /// Legs with the same package fill together.
+    #[serde(default)]
+    pub package: Option<String>,
+    pub instrument: Instrument,
+    pub side: Side,
+    pub quantity: f64,
+    #[serde(default)]
+    pub limit_price: Option<f64>,
+}
+
+impl OpenOrder {
+    pub fn signed_qty(&self) -> f64 {
+        match self.side {
+            Side::Buy => self.quantity,
+            Side::Sell => -self.quantity,
+        }
+    }
 }
 
 /// Limits. Monetary limits are in account currency; `*_pct` are fractions.
