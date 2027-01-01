@@ -16,10 +16,12 @@ pub mod open_orders;
 pub mod payoff;
 pub mod recon;
 pub mod scenario;
+pub mod scenarios;
 pub mod simulation;
 pub mod sizing;
 pub mod stats;
 pub mod tail;
+pub mod tails;
 pub mod topography;
 pub mod types;
 pub mod valuation;
@@ -275,4 +277,54 @@ pub fn regime_filter_json(request: &str) -> PyResult<String> {
         p
     }).collect();
     dump(&out)
+}
+
+/// Days of re-drawn history number `path`: stationary blocks, the same for every asset.
+#[pyfunction]
+#[pyo3(signature = (n, length, mean_block, seed, path))]
+pub fn scenario_days(n: usize, length: usize, mean_block: f64, seed: u64, path: usize) -> PyResult<Vec<u32>> {
+    scenarios::one(n, length, mean_block, seed, path).map_err(PyValueError::new_err)
+}
+
+/// {"assets", "paths", "mean_block", "seed"} → [Fit]: do re-drawn histories look like the real one?
+#[pyfunction]
+pub fn scenario_fit_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    #[derive(serde::Deserialize)]
+    struct R {
+        assets: Vec<Vec<f64>>,
+        paths: usize,
+        mean_block: f64,
+        seed: u64,
+    }
+    let r: R = parse("scenario request", request)?;
+    dump(&py.allow_threads(|| scenarios::fits(&r.assets, r.paths, r.mean_block, r.seed)).map_err(PyValueError::new_err)?)
+}
+
+/// LuckRequest → Luck: the same trades without skill
+#[pyfunction]
+pub fn scenario_luck_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let r: scenarios::LuckRequest = parse("luck request", request)?;
+    dump(&py.allow_threads(|| scenarios::luck(&r)).map_err(PyValueError::new_err)?)
+}
+
+/// {"returns", "periods_per_year", "years", "paths", "mean_block", "seed"} → [PlanRow]
+#[pyfunction]
+pub fn scenario_loss_plan_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    #[derive(serde::Deserialize)]
+    struct R {
+        returns: Vec<f64>,
+        periods_per_year: f64,
+        years: Vec<f64>,
+        paths: usize,
+        mean_block: f64,
+        seed: u64,
+    }
+    let r: R = parse("loss plan request", request)?;
+    dump(&py.allow_threads(|| scenarios::loss_plan(&r.returns, r.periods_per_year, &r.years, r.paths, r.mean_block, r.seed)).map_err(PyValueError::new_err)?)
+}
+
+/// Daily results → Panel: how fat the tails are
+#[pyfunction]
+pub fn tail_panel_json(returns: Vec<f64>) -> PyResult<String> {
+    dump(&tails::panel(&returns).map_err(PyValueError::new_err)?)
 }

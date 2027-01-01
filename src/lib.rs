@@ -12,6 +12,7 @@ pub mod greeks;
 pub mod performance_monitor;
 pub mod risk;
 pub mod alpha;
+pub mod rl;
 pub mod vol;
 
 #[cfg(test)]
@@ -127,6 +128,19 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(alpha::alpha_evidence_json, m)?)?;
     m.add_function(wrap_pyfunction!(alpha::alpha_skill_weight_json, m)?)?;
     m.add_function(wrap_pyfunction!(alpha::alpha_edge_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_record_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_search_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_search_allowed_json, m)?)?;
+
+    // Other histories, tails, and the yardsticks of learning
+    m.add_function(wrap_pyfunction!(risk::scenario_days, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::scenario_fit_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::scenario_luck_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::scenario_loss_plan_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::tail_panel_json, m)?)?;
+    m.add_function(wrap_pyfunction!(rl::rl_rewards_json, m)?)?;
+    m.add_function(wrap_pyfunction!(rl::rl_hedge_yardstick_json, m)?)?;
+    m.add_function(wrap_pyfunction!(rl::rl_hedge_band, m)?)?;
 
     m.add_function(wrap_pyfunction!(performance_monitor::get_performance_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(performance_monitor::clear_performance_metrics, m)?)?;

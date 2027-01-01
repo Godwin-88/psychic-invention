@@ -137,6 +137,23 @@ def sharpe(
     )
 
 
+def record(returns: Sequence[float], periods_per_year: float) -> Dict[str, Any]:
+    """Performance with its error: Sharpe ratio at the true sampling frequency, hit rate, runs, drawdown depth and length."""
+    return _call(_core.alpha_record_json, {"returns": [float(r) for r in returns], "periods_per_year": float(periods_per_year)})
+
+
+def search(variants: Sequence[Mapping[str, Any]], periods_per_year: float, **more: Any) -> Dict[str, Any]:
+    """Judge a finished search: what luck gives, overfitting on many paths, the middle of the good region."""
+    return _call(_core.alpha_search_json, {"variants": [{"params": [float(x) for x in v.get("params", ())], "returns": [float(x) for x in v["returns"]]}
+                                                        for v in variants], "periods_per_year": float(periods_per_year), **more})
+
+
+def search_allowed(trials: int, years: float, target: Optional[float] = None, params: int = 0, independent: float = 0.0) -> Dict[str, Any]:
+    """Before a search starts: `refused` lists why it may not."""
+    return _call(_core.alpha_search_allowed_json, {"trials": int(trials), "years": float(years), "target": target, "params": int(params),
+                                                   "independent": float(independent)})
+
+
 def purged_kfold(
     n: int, k: int, label_horizon: int = 0, embargo_pct: float = 0.0
 ) -> List[Dict[str, List[int]]]:
@@ -240,6 +257,9 @@ __all__ = [
     "promotion",
     "rare_loss",
     "purged_kfold",
+    "record",
+    "search",
+    "search_allowed",
     "sharpe",
     "skill_posterior",
     "skill_update",

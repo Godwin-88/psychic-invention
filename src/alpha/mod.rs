@@ -8,6 +8,8 @@ pub mod combine;
 pub mod edge;
 pub mod evidence;
 pub mod promotion;
+pub mod record;
+pub mod search;
 pub mod selection;
 pub mod skill;
 pub mod tail;
@@ -186,6 +188,48 @@ pub fn alpha_purged_kfold_json(request: &str) -> PyResult<String> {
         r.label_horizon,
         r.embargo_pct,
     ))
+}
+
+/// {"returns", "periods_per_year"} → Record: performance with its error
+#[pyfunction]
+pub fn alpha_record_json(request: &str) -> PyResult<String> {
+    #[derive(Deserialize)]
+    struct R {
+        returns: Vec<f64>,
+        periods_per_year: f64,
+    }
+    let r: R = parse("record request", request)?;
+    dump(&record::figures(&r.returns, r.periods_per_year).map_err(PyValueError::new_err)?)
+}
+
+/// SearchRequest → SearchResult
+#[pyfunction]
+pub fn alpha_search_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let r: search::SearchRequest = parse("search request", request)?;
+    dump(&py.allow_threads(|| search::judge(&r)).map_err(PyValueError::new_err)?)
+}
+
+/// Before a search: {"trials", "years", "target"?, "params", "independent"} → {luck, years_needed, refused}
+#[pyfunction]
+pub fn alpha_search_allowed_json(request: &str) -> PyResult<String> {
+    #[derive(Deserialize)]
+    struct R {
+        trials: usize,
+        years: f64,
+        #[serde(default)]
+        target: Option<f64>,
+        #[serde(default)]
+        params: usize,
+        #[serde(default)]
+        independent: f64,
+    }
+    let r: R = parse("search plan", request)?;
+    let refused = search::allowed(r.trials, r.years, r.target, r.params, r.independent).map_err(PyValueError::new_err)?;
+    dump(&serde_json::json!({
+        "luck": search::luck(r.trials, r.years).map_err(PyValueError::new_err)?,
+        "years_needed": search::years_needed(r.trials, search::MAX_LUCK),
+        "refused": refused,
+    }))
 }
 
 /// PromotionRequest → PromotionDecision
