@@ -185,6 +185,18 @@ pub fn breadth(names: f64, rho: f64, horizon: f64) -> f64 {
     252.0 / horizon * names / (1.0 + (names - 1.0) * rho.max(0.0))
 }
 
+/// Sessions from the start of a record until it is worth `needed` independent results, when each session brings `rate` of them
+/// and evidence halves every `half_life` sessions. With w = 2^(−age/H) the record is worth rate·(Σw)²/Σw² = rate·(2H/ln 2)·
+/// (1 − q)/(1 + q), q = 2^(−t/H) (Kish 1965). That never passes rate·2H/ln 2, so the answer may be none: old results fade as
+/// fast as new ones come.
+pub fn sessions_until(needed: f64, rate: f64, half_life: f64) -> Option<f64> {
+    if !(needed > 0.0 && rate > 0.0 && half_life > 0.0 && needed.is_finite() && rate.is_finite() && half_life.is_finite()) {
+        return None;
+    }
+    let x = needed * std::f64::consts::LN_2 / (2.0 * half_life * rate);
+    (x < 1.0).then(|| half_life * ((1.0 + x) / (1.0 - x)).log2())
+}
+
 /// Independent results needed before an information coefficient of `ic` is believed with probability `level`, if the record
 /// shows it as it is: the posterior mean over its error, (n·ic/(n + n₀))·√(n + n₀) ≥ z, solved for n.
 pub fn needed(ic: f64, prior_n: f64, level: f64) -> Option<f64> {
@@ -466,6 +478,18 @@ mod tests {
             assert!((breadth(m, rho, 5.0) / a_year - 1.0).abs() < 0.04, "{m}: {}", breadth(m, rho, 5.0)); // ρ̄ is printed with two digits
         }
         assert!((breadth(5.0, 1.0, 5.0) - 50.4).abs() < 1e-9 && breadth(5.0, -0.2, 5.0) == 252.0 && needed(0.0, 625.0, 0.95).is_none());
+    }
+
+    #[test]
+    fn a_record_that_fades_has_a_ceiling() {
+        // Against the sum itself, day by day; and without fading it is needed/rate.
+        let (rate, h) = (8.0, 252.0);
+        let worth = |t: usize| { let w = |p: f64| (0..t).map(|a| 0.5f64.powf(a as f64 / h).powf(p)).sum::<f64>(); rate * w(1.0).powi(2) / w(2.0) };
+        let t = sessions_until(3_538.0, rate, h).unwrap();
+        assert!((worth(t.round() as usize) / 3_538.0 - 1.0).abs() < 0.003, "{t}");
+        assert!(sessions_until(12_623.0, rate, h).is_none() && worth(20_000) < 12_623.0);
+        assert!((sessions_until(1_000.0, 10.0, 1e9).unwrap() - 100.0).abs() < 1e-3);
+        assert!(sessions_until(0.0, 1.0, 1.0).is_none() && sessions_until(1.0, 0.0, 1.0).is_none());
     }
 
     #[test]

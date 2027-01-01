@@ -172,6 +172,7 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(alpha::alpha_speed_json, m)?)?;
     m.add_function(wrap_pyfunction!(alpha::alpha_surprise_json, m)?)?;
     m.add_function(wrap_pyfunction!(alpha::alpha_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_sessions_until, m)?)?;
     m.add_function(wrap_pyfunction!(alpha::alpha_behaviour_json, m)?)?;
     m.add_function(wrap_pyfunction!(alpha::alpha_mean_correlation, m)?)?;
     m.add_function(wrap_pyfunction!(risk::factors_matched_json, m)?)?;

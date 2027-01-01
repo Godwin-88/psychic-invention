@@ -296,6 +296,12 @@ def needed(ic: float, prior_n: float, level: float) -> Optional[float]:
     return _core.alpha_needed(float(ic), float(prior_n), float(level))
 
 
+def sessions_until(needed: float, rate: float, half_life: float) -> Optional[float]:
+    """Sessions from the start of a record until it is worth `needed` independent results, when each session brings `rate` of them and
+    evidence halves every `half_life` sessions; None when it never is."""
+    return _core.alpha_sessions_until(float(needed), float(rate), float(half_life))
+
+
 def point_card(forecast: Sequence[float], outcome: Sequence[float], horizon: int, level: bool = False) -> Dict[str, Any]:
     """Bias, slope, loss against the simplest answers, and the faults found, of a forecast of a value."""
     return _call(_core.alpha_point_card_json, {"forecast": [float(x) for x in forecast], "outcome": [float(x) for x in outcome], "horizon": int(horizon), "level": bool(level)})

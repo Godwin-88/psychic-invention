@@ -298,6 +298,12 @@ pub fn alpha_breadth(names: f64, rho: f64, horizon: f64) -> f64 {
     evidence::breadth(names, rho, horizon)
 }
 
+/// Sessions until a record that fades is worth `needed` independent results; None when it never is.
+#[pyfunction]
+pub fn alpha_sessions_until(needed: f64, rate: f64, half_life: f64) -> Option<f64> {
+    evidence::sessions_until(needed, rate, half_life)
+}
+
 /// Independent results needed before a skill of `ic` is believed.
 #[pyfunction]
 pub fn alpha_needed(ic: f64, prior_n: f64, level: f64) -> Option<f64> {
