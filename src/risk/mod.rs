@@ -4,6 +4,7 @@
 //! (`risk_evaluate_json`, `risk_size_json`, `risk_reconcile_json`), so a
 //! request can be stored and replayed to reproduce a decision exactly.
 
+pub mod attribution;
 pub mod backtest;
 pub mod book;
 pub mod breakers;
@@ -12,6 +13,7 @@ pub mod costs;
 pub mod factors;
 pub mod gateway;
 pub mod hedge;
+pub mod hedge_band;
 pub mod hmm;
 pub mod open_orders;
 pub mod payoff;
@@ -414,4 +416,42 @@ pub fn scenario_loss_plan_json(py: Python<'_>, request: &str) -> PyResult<String
 #[pyfunction]
 pub fn tail_panel_json(returns: Vec<f64>) -> PyResult<String> {
     dump(&tails::panel(&returns).map_err(PyValueError::new_err)?)
+}
+
+/// Positions with options → what to trade, back to the edge of each band. JSON in, JSON out.
+#[pyfunction]
+pub fn hedge_advise_json(request: &str) -> PyResult<String> {
+    dump(&hedge_band::advise(&parse("hedge position", request)?).map_err(PyValueError::new_err)?)
+}
+
+/// One sold call hedged on many invented paths: risk, cost and mean of a rule. JSON in, JSON out.
+#[pyfunction]
+pub fn hedge_simulate_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let w: hedge_band::World = parse("hedge world", request)?;
+    dump(&py.allow_threads(|| hedge_band::simulate(&w)).map_err(PyValueError::new_err)?)
+}
+
+/// Delta with the slope of the smile; vega per 1.00 of volatility, slope per $1
+#[pyfunction]
+pub fn hedge_skew_delta(delta: f64, vega: f64, slope: f64) -> PyResult<f64> {
+    hedge_band::skew_delta(delta, vega, slope).map_err(PyValueError::new_err)
+}
+
+/// Strike and number of index puts that keep a portfolio above its floor. JSON in, JSON out.
+#[pyfunction]
+pub fn hedge_insurance_json(request: &str) -> PyResult<String> {
+    dump(&hedge_band::insurance(&parse("insurance request", request)?).map_err(PyValueError::new_err)?)
+}
+
+/// The least a put is worth when the company can fail
+#[pyfunction]
+pub fn option_ruin_floor(strike: f64, rate: f64, years: f64, spread: f64, recovery: f64) -> PyResult<f64> {
+    hedge_band::ruin_floor(strike, rate, years, spread, recovery).map_err(PyValueError::new_err)
+}
+
+/// One day of one option position, split into its causes. JSON in, JSON out.
+#[pyfunction]
+pub fn attribution_split_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let d: attribution::Day = parse("day of a position", request)?;
+    dump(&py.allow_threads(|| attribution::split(&d)).map_err(PyValueError::new_err)?)
 }

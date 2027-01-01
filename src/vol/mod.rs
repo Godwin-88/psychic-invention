@@ -7,6 +7,7 @@ pub mod optim;
 pub mod range;
 pub mod strip;
 pub mod svi;
+pub mod tail;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -69,4 +70,16 @@ pub fn vol_surface_at_json(surface: &str, points: Vec<(f64, f64)>) -> PyResult<V
         return Err(PyValueError::new_err(format!("the surface contains {f}")));
     }
     Ok(points.iter().map(|p| s.vol(p.0, p.1).ok()).collect())
+}
+
+/// Tail index of the last quoted puts. JSON out.
+#[pyfunction]
+pub fn vol_tail_fit_json(spot: f64, puts: Vec<(f64, f64)>) -> PyResult<String> {
+    dump(tail::fit(spot, &puts))
+}
+
+/// Price of a far put over the price of a quoted one
+#[pyfunction]
+pub fn vol_tail_ratio(spot: f64, from: f64, to: f64, alpha: f64) -> PyResult<f64> {
+    tail::ratio(spot, from, to, alpha).map_err(PyValueError::new_err)
 }

@@ -185,6 +185,16 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(graph::graph_neighbours, m)?)?;
     m.add_function(wrap_pyfunction!(graph::graph_random_links, m)?)?;
 
+    // Option book: hedging by band, insurance, causes of a day, far strikes
+    m.add_function(wrap_pyfunction!(risk::hedge_advise_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::hedge_simulate_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::hedge_skew_delta, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::hedge_insurance_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::option_ruin_floor, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::attribution_split_json, m)?)?;
+    m.add_function(wrap_pyfunction!(vol::vol_tail_fit_json, m)?)?;
+    m.add_function(wrap_pyfunction!(vol::vol_tail_ratio, m)?)?;
+
     m.add_function(wrap_pyfunction!(performance_monitor::get_performance_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(performance_monitor::clear_performance_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(performance_monitor::get_all_operation_names, m)?)?;
