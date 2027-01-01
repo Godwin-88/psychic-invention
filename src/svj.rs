@@ -14,13 +14,15 @@
 
 use crate::black_scholes::norm_cdf;
 use crate::heston::{cf_heston_impl, integrate_panels, validate_heston_domain};
+use crate::vol::optim::least_squares;
 use num_complex::Complex;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use serde::{Deserialize, Serialize};
 use statrs::distribution::{ContinuousCDF, Normal};
 use std::f64::consts::PI;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Svj {
     pub v0: f64,
     pub kappa: f64,
@@ -80,6 +82,106 @@ pub fn worth(call: bool, s: f64, k: f64, t: f64, r: f64, q: f64, vol: f64, lambd
     }
     let d1 = (forward / k).ln() / sd + 0.5 * sd;
     Ok((-r * t).exp() * sign * (forward * norm_cdf(sign * d1) - k * norm_cdf(sign * (d1 - sd))))
+}
+
+/// Undiscounted calls on a forward of 1 at ln(K/F) = k. The same integral by the trapezoid rule: its integrand is analytic
+/// up to ±i/2, so a step h errs by about e^(−π/h), 1.5·10⁻⁷ here, and every strike uses the same values of φ.
+fn calls(ks: &[f64], t: f64, m: &Svj, top: f64) -> Vec<f64> {
+    const H: f64 = 0.2;
+    let (i, one) = (Complex::<f64>::i(), Complex::new(1.0, 0.0));
+    let mean = (m.alpha + 0.5 * m.delta * m.delta).exp_m1();
+    let mut sums = vec![0.0; ks.len()];
+    for n in 0..=(top / H).ceil() as usize {
+        let u = n as f64 * H;
+        let z = Complex::new(u, -0.5);
+        let jump = (i * z * m.alpha - z * z * 0.5 * m.delta * m.delta).exp() - one - i * z * mean;
+        let f = cf_heston_impl(z, 1.0, m.v0, 0.0, m.kappa, m.theta, m.xi, m.rho, t) * (jump * t * m.jumps).exp() * (if n == 0 { 0.5 } else { 1.0 } / (u * u + 0.25));
+        for (s, k) in sums.iter_mut().zip(ks) {
+            let (sin, cos) = (-u * k).sin_cos();
+            *s += f.re * cos - f.im * sin;
+        }
+    }
+    ks.iter().zip(sums).map(|(k, s)| (1.0 - (k / 2.0).exp() / PI * H * s).clamp((1.0 - k.exp()).max(0.0), 1.0)).collect()
+}
+
+/// Volatilities of one expiry: (ln(K/F), volatility).
+#[derive(Debug, Deserialize)]
+pub struct Smile {
+    pub tau: f64,
+    pub points: Vec<(f64, f64)>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Fitted {
+    pub model: Svj,
+    /// Root mean square distance to the given volatilities, as a volatility.
+    pub error: f64,
+}
+
+/// The jump model for given volatilities: least squares on prices over vega, which is the distance in volatility. The
+/// parameters are weakly determined (Gatheral, ch. 3), so each is held loosely to where it starts; the prices are what counts.
+pub fn fit(q: &[Smile]) -> Result<Fitted, String> {
+    let m: usize = q.iter().map(|s| s.points.len()).sum();
+    let fine = |s: &Smile| s.tau > 0.0 && s.tau.is_finite() && s.points.iter().all(|(k, v)| k.is_finite() && *v > 0.0 && v.is_finite());
+    if m < 8 || m > 400 || !q.iter().all(fine) {
+        return Err("needs 8 to 400 volatilities above 0, each with a time above 0".into());
+    }
+    let near = |s: &Smile| s.points.iter().min_by(|a, b| a.0.abs().total_cmp(&b.0.abs())).map_or(0.2, |p| p.1);
+    let (first, last) = (q.iter().min_by(|a, b| a.tau.total_cmp(&b.tau)).unwrap(), q.iter().max_by(|a, b| a.tau.total_cmp(&b.tau)).unwrap());
+    let (v0, far) = (near(first).powi(2), near(last).powi(2));
+    let read = |x: &[f64]| Svj {
+        v0: v0 * x[0].clamp(-4.0, 4.0).exp(),
+        kappa: 2.0 * x[1].clamp(-4.0, 3.0).exp(),
+        theta: far * x[2].clamp(-4.0, 4.0).exp(),
+        xi: 0.4 * x[3].clamp(-6.0, 2.5).exp(),
+        rho: 0.999 * x[4].tanh(),
+        jumps: 0.2 * x[5].clamp(-6.0, 4.0).exp(),
+        alpha: x[6].clamp(-0.6, 0.6),
+        delta: 0.1 * x[7].clamp(-4.0, 1.5).exp(),
+    };
+    // (time, upper end of the integral, strikes, prices, vegas)
+    let work: Vec<(f64, f64, Vec<f64>, Vec<f64>, Vec<f64>)> = q.iter().filter(|s| !s.points.is_empty()).map(|s| {
+        let low = s.points.iter().map(|p| p.1).fold(f64::MAX, f64::min);
+        let ks: Vec<f64> = s.points.iter().map(|p| p.0).collect();
+        let price = s.points.iter().map(|(k, v)| worth(true, 1.0, k.exp(), s.tau, 0.0, 0.0, *v, 0.0).unwrap_or(f64::NAN)).collect();
+        let vega = s.points.iter().map(|(k, v)| {
+            let sd = v * s.tau.sqrt();
+            ((-0.5 * (-k / sd + 0.5 * sd).powi(2)).exp() / (2.0 * PI).sqrt() * s.tau.sqrt()).max(1e-3 * s.tau.sqrt())
+        }).collect();
+        (s.tau, (14.0 / (low * s.tau.sqrt())).clamp(60.0, 1500.0), ks, price, vega)
+    }).collect();
+    let fill = |x: &[f64], out: &mut [f64], hold: f64| {
+        let (p, mut n) = (read(x), 0);
+        for (t, top, ks, price, vega) in &work {
+            for (j, c) in calls(ks, *t, &p, *top).into_iter().enumerate() {
+                let e = (c - price[j]) / vega[j];
+                out[n] = if e.is_finite() { e } else { 10.0 };
+                n += 1;
+            }
+        }
+        for (j, v) in x.iter().enumerate() {
+            out[n + j] = hold * (v - START[j]);
+        }
+    };
+    const START: [f64; 8] = [0.0, 0.0, 0.0, 0.0, -0.87, 0.0, -0.1, 0.0]; // ρ −.7, a jump of −10% once in five years
+    let hold = 1e-4 * (m as f64).sqrt();
+    let size = m + 8;
+    let (x, _) = least_squares(|x, out| fill(x, out, hold), |_| vec![0..size], &START, size, 40, 1e-5);
+    let mut out = vec![0.0; size];
+    fill(&x, &mut out, 0.0);
+    let error = (out[..m].iter().map(|e| e * e).sum::<f64>() / m as f64).sqrt();
+    if !error.is_finite() {
+        return Err("the jump model found no prices".into());
+    }
+    Ok(Fitted { model: read(&x), error })
+}
+
+/// The jump model fitted to [{tau, points: [[ln(K/F), volatility]]}]. JSON in, {model, error} out.
+#[pyfunction]
+pub fn svj_fit_json(py: Python<'_>, smiles: &str) -> PyResult<String> {
+    let q: Vec<Smile> = serde_json::from_str(smiles).map_err(|e| PyValueError::new_err(format!("smiles: {e}")))?;
+    let got = py.allow_threads(|| fit(&q)).map_err(PyValueError::new_err)?;
+    serde_json::to_string(&got).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 /// Bates (1996) call price.
@@ -174,6 +276,39 @@ mod tests {
         for (got, want) in [(skew(&HESTON, t), -0.1337), (skew(&jumps, t), -0.1270), (below(&HESTON), -0.1320), (below(&jumps), -0.1658)] {
             assert!((got - want).abs() < 5e-4, "{got} {want}");
         }
+    }
+
+    /// Gatheral, table 5.5.
+    const INDEX: Svj = Svj { v0: 0.0158, kappa: 0.5394, theta: 0.0439, xi: 0.3038, rho: -0.6974, jumps: 0.1308, alpha: -0.1151, delta: 0.0967 };
+
+    fn smiles(vol: impl Fn(f64, f64) -> f64) -> Vec<Smile> {
+        [21.0, 63.0, 126.0].iter().map(|d| {
+            let tau: f64 = d / 252.0;
+            Smile { tau, points: (-8..=4).map(|i| { let k = i as f64 * 0.05 * tau.sqrt(); (k, vol(k, tau)) }).collect() }
+        }).collect()
+    }
+
+    #[test]
+    fn the_shared_integral_agrees_with_the_careful_one() {
+        for t in [5.0 / 252.0, 0.25, 1.0] {
+            let ks: Vec<f64> = (-4..=4).map(|i| i as f64 * 0.1 * f64::sqrt(t)).collect();
+            for (k, c) in ks.iter().zip(calls(&ks, t, &INDEX, (14.0 / (0.1 * f64::sqrt(t))).clamp(60.0, 1500.0))) {
+                assert!((c - call(1.0, k.exp(), t, 0.0, 0.0, &INDEX).unwrap()).abs() < 1e-6, "{t} {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fit_finds_the_prices_it_was_made_from() {
+        let got = fit(&smiles(|k, t| implied(call(1.0, k.exp(), t, 0.0, 0.0, &INDEX).unwrap(), k.exp(), t))).unwrap();
+        assert!(got.error < 5e-4, "{got:?}"); // a twentieth of a volatility point
+        let (t, k) = (42.0f64 / 252.0, -0.05f64); // a place between the quotes: the models agree within .1 point
+        let v = |m: &Svj| implied(call(1.0, k.exp(), t, 0.0, 0.0, m).unwrap(), k.exp(), t);
+        assert!((v(&got.model) - v(&INDEX)).abs() < 1e-3, "{} {}", v(&got.model), v(&INDEX));
+        // One volatility everywhere: no jump and no moving variance is needed to agree with Black and Scholes.
+        let flat = fit(&smiles(|_, _| 0.2)).unwrap();
+        assert!(flat.error < 2e-3, "{flat:?}");
+        assert!(fit(&[]).is_err() && fit(&smiles(|_, _| -0.2)).is_err());
     }
 
     #[test]

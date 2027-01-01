@@ -93,6 +93,11 @@ def svj_call(S: float, K: float, T: float, r: float, q: float, v0: float, kappa:
     return _core.price_svj_call(S, K, T, r, q, v0, kappa, theta, xi, rho, jumps, alpha, delta)
 
 
+def svj_fit(smiles) -> dict:
+    """The jump model fitted to [{tau, points: [(ln(K/F), volatility)]}]: {model: its parameters, error: a volatility}."""
+    return json.loads(_core.svj_fit_json(json.dumps([{"tau": float(s["tau"]), "points": [[float(k), float(v)] for k, v in s["points"]]} for s in smiles], allow_nan=False)))
+
+
 def view_price_of_risk(p_up: float, years: float, vol: float, r: float, q: float = 0.0):
     """(drift a year, market price of risk) that a probability of a rise over `years` implies."""
     return _core.view_risk_price(float(p_up), float(years), float(vol), float(r), float(q))
@@ -103,4 +108,4 @@ def view_worth(right: str, S: float, K: float, T: float, r: float, q: float, vol
     return _core.view_worth(right.upper().startswith("C"), float(S), float(K), float(T), float(r), float(q), float(vol), float(price_of_risk))
 
 
-__all__ = ["Contract", "assignment_dates", "check_chain", "cost", "curve_rate", "greeks", "implied_vol", "min_eigenvalue", "profit_grid", "svj_call", "view_price_of_risk", "view_worth"]
+__all__ = ["Contract", "assignment_dates", "check_chain", "cost", "curve_rate", "greeks", "implied_vol", "min_eigenvalue", "profit_grid", "svj_call", "svj_fit", "view_price_of_risk", "view_worth"]

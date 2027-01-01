@@ -82,6 +82,18 @@ pub fn shrink(series: &[&[f64]]) -> Result<(Vec<Vec<f64>>, f64), String> {
     Ok(((0..n).map(|i| (0..n).map(|j| d * f(i, j) + (1.0 - d) * s[i][j]).collect()).collect(), d))
 }
 
+/// The covariance for the optimiser (plan FPR1): Ledoit and Wolf's matrix, each row and column rescaled from the volatility of
+/// the record to today's forecast, Σᵢⱼ·(σᵢ/sᵢ)(σⱼ/sⱼ), times `scale`² for what an optimiser's own books turn out to be riskier.
+pub fn scaled(series: &[&[f64]], vols: Option<&[f64]>, scale: f64) -> Result<(Matrix, f64), String> {
+    let (m, d) = shrink(series)?;
+    let n = m.len();
+    if !(scale.is_finite() && scale > 0.0) || vols.is_some_and(|v| v.len() != n || v.iter().any(|x| !(x.is_finite() && *x > 0.0))) {
+        return Err("each name needs a volatility above 0, and the scale too".into());
+    }
+    let k: Vec<f64> = (0..n).map(|i| scale * vols.map_or(1.0, |v| v[i] / m[i][i].sqrt())).collect();
+    Ok(((0..n).map(|i| (0..n).map(|j| m[i][j] * k[i] * k[j]).collect()).collect(), d))
+}
+
 impl Pairs {
     /// `returns` by name on common dates and today's daily volatility; names without a history are unknown.
     pub fn new<'a>(names: impl IntoIterator<Item = &'a String>, vols: &BTreeMap<String, f64>, returns: &BTreeMap<String, Vec<f64>>, fallback: f64, min: usize) -> Pairs {

@@ -35,6 +35,12 @@ def growth(returns, probabilities: Sequence[float], caps: Sequence[float], gross
                                               "caps": [float(c) for c in caps], "gross": gross, "kelly": kelly})
 
 
+def covariance(returns, vols: Optional[Sequence[float]] = None, scale: float = 1.0) -> List[List[float]]:
+    """Ledoit and Wolf's (2004) matrix of returns[name][day], joined by date, moved to the volatilities `vols`, times scale².
+    The period is that of `vols` (of the returns without them)."""
+    return _core.portfolio_covariance(_table(returns), None if vols is None else [float(v) for v in vols], float(scale))[0]
+
+
 def equal_risk(covariance) -> List[float]:
     return _core.portfolio_equal_risk(_table(covariance))
 
@@ -77,4 +83,4 @@ def goals(fraction: float, target: float, floor: float, sharpe: Optional[float] 
     return _ask(_core.risk_goals_json, {"fraction": fraction, "target": target, "floor": floor, "sharpe": sharpe, "years": years})
 
 
-__all__ = ["best_ratio", "book", "causes", "components", "equal_risk", "exposures", "goals", "growth", "least_risk"]
+__all__ = ["best_ratio", "book", "causes", "components", "covariance", "equal_risk", "exposures", "goals", "growth", "least_risk"]

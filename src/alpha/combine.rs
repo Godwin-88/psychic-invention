@@ -117,6 +117,9 @@ pub struct WeighRequest {
     pub correlation: Option<Vec<Vec<f64>>>,
     #[serde(default)]
     pub shared_days: f64,
+    /// The edge at these weights (≥ 0, one for each source) in place of the best ones; a skill may then be below 0.
+    #[serde(default)]
+    pub weights: Option<Vec<f64>>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -153,7 +156,10 @@ pub fn weigh(r: &WeighRequest) -> Result<Weighed, String> {
     if r.correlation.as_ref().is_some_and(|m| m.len() != k || m.iter().any(|x| x.len() != k || x.iter().any(|v| !(v.abs() <= 1.0 + 1e-9)))) {
         return Err("the correlation matrix does not fit the sources".into());
     }
-    let on: Vec<usize> = (0..k).filter(|i| r.sources[*i].ic > 0.0).collect();
+    if r.weights.as_ref().is_some_and(|w| w.len() != k || w.iter().any(|x| !(x.is_finite() && *x >= 0.0))) {
+        return Err("each source needs one weight of 0 or more".into());
+    }
+    let on: Vec<usize> = (0..k).filter(|i| r.weights.as_ref().map_or(r.sources[*i].ic > 0.0, |w| w[*i] > 0.0)).collect();
     let n = on.len();
     if n == 0 {
         return Ok(Weighed { sources: vec![], weights: vec![], z: 0.0, ic: 0.0, edge: 0.0, win_prob: 0.5 });
@@ -183,6 +189,9 @@ pub fn weigh(r: &WeighRequest) -> Result<Weighed, String> {
     let least = on.iter().map(|i| r.sources[*i].n).fold(f64::INFINITY, f64::min);
     let even = EQUAL / (EQUAL + least);
     w.iter_mut().for_each(|x| *x = (1.0 - even) * *x / size + even / n as f64);
+    if let Some(given) = &r.weights {
+        w = on.iter().map(|i| given[*i]).collect();
+    }
     let size: f64 = w.iter().map(|x| x.abs()).sum();
     w.iter_mut().for_each(|x| *x /= size);
     let sd = m.iter().zip(&w).map(|(row, x)| x * dot(row, &w)).sum::<f64>().sqrt();
@@ -201,7 +210,7 @@ mod tests {
     fn proven(rho: f64, k: usize, days: f64, n: f64) -> Weighed {
         let sources = (0..k).map(|i| ProvenSource { source: format!("s{i}"), z: 1.0, ic: 0.05, n }).collect();
         let correlation = Some((0..k).map(|i| (0..k).map(|j| if i == j { 1.0 } else { rho }).collect()).collect());
-        weigh(&WeighRequest { sources, correlation, shared_days: days }).unwrap()
+        weigh(&WeighRequest { sources, correlation, shared_days: days, weights: None }).unwrap()
     }
 
     #[test]
@@ -214,13 +223,24 @@ mod tests {
     }
 
     #[test]
+    fn at_given_weights_copies_add_nothing_and_opposition_counts() {
+        let edge = |rho: f64, z: [f64; 2], w: [f64; 2]| {
+            let sources = z.iter().map(|z| ProvenSource { source: "s".into(), z: *z, ic: 0.1, n: 100.0 }).collect();
+            weigh(&WeighRequest { sources, correlation: Some(vec![vec![1.0, rho], vec![rho, 1.0]]), shared_days: 1e12, weights: Some(w.to_vec()) }).unwrap().edge
+        };
+        assert!((edge(0.0, [1.0, 1.0], [0.5, 0.5]) - 0.2).abs() < 1e-9); // ICᵀR⁻¹z = .1 + .1
+        assert!((edge(0.999, [1.0, 1.0], [0.5, 0.5]) - 0.1).abs() < 1e-3);
+        assert!(edge(0.0, [1.0, -1.0], [0.5, 0.5]).abs() < 1e-12 && (edge(0.0, [1.0, -1.0], [1.0, 0.0]) - 0.1).abs() < 1e-12);
+    }
+
+    #[test]
     fn little_evidence_means_equal_weights_and_no_proof_no_bet() {
         let s = |ic: f64, n: f64| ProvenSource { source: "s".into(), z: 1.0, ic, n };
-        let at = |n| weigh(&WeighRequest { sources: vec![s(0.06, n), s(0.02, n)], correlation: Some(vec![vec![1.0, 0.0], vec![0.0, 1.0]]), shared_days: 1e12 }).unwrap().weights[0];
+        let at = |n| weigh(&WeighRequest { sources: vec![s(0.06, n), s(0.02, n)], correlation: Some(vec![vec![1.0, 0.0], vec![0.0, 1.0]]), shared_days: 1e12, weights: None }).unwrap().weights[0];
         assert!((at(0.0) - 0.5).abs() < 1e-12 && (at(1000.0) - 0.625).abs() < 1e-9 && (at(1e12) - 0.75).abs() < 1e-6);
-        let none = weigh(&WeighRequest { sources: vec![s(0.0, 500.0)], correlation: None, shared_days: 0.0 }).unwrap();
+        let none = weigh(&WeighRequest { sources: vec![s(0.0, 500.0)], correlation: None, shared_days: 0.0, weights: None }).unwrap();
         assert!(none.edge == 0.0 && none.win_prob == 0.5 && none.weights.is_empty());
-        assert!(weigh(&WeighRequest { sources: vec![s(f64::NAN, 1.0)], correlation: None, shared_days: 0.0 }).is_err());
+        assert!(weigh(&WeighRequest { sources: vec![s(f64::NAN, 1.0)], correlation: None, shared_days: 0.0, weights: None }).is_err());
     }
 
     fn c(s: &str, z: f64, w: f64) -> Component {

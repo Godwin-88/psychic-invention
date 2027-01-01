@@ -94,6 +94,18 @@ def test_growth_over_many_scenarios_agrees_with_cvxpy():
         pf.growth(r, [1 / 400] * 500, [0.5] * 4)
 
 
+def test_the_covariance_has_todays_volatilities_and_the_shrunk_correlations():
+    x = np.random.default_rng(6).standard_t(5, (40, 60)) * 0.01                 # 40 names, 60 days: the sample matrix is nearly singular
+    plain, vols = np.array(pf.covariance(x)), np.linspace(0.01, 0.03, 40)
+    c = np.array(pf.covariance(x, vols, 1.3))
+    assert np.sqrt(np.diag(c)) == pytest.approx(1.3 * vols, rel=1e-12)
+    scale = lambda m: m / np.sqrt(np.outer(np.diag(m), np.diag(m)))      # noqa: E731
+    assert scale(c) == pytest.approx(scale(plain), abs=1e-12) and np.diag(plain) == pytest.approx(x.var(axis=1), rel=1e-12)
+    assert np.linalg.eigvalsh(c).min() > 10 * abs(np.linalg.eigvalsh(np.cov(x)).min())
+    with pytest.raises(ValueError, match="volatility"):
+        pf.covariance(x, [0.0] * 40)
+
+
 def test_components_are_the_eigenvalues():
     x = np.random.default_rng(1).standard_t(4, (30, 250)) * 0.01
     got = pf.components(x)
@@ -147,3 +159,22 @@ def test_the_python_side_of_the_new_calls():
     c, p = (options.view_worth(x, 100, 100, 0.25, 0.04, 0.01, 0.2, 0.0) for x in ("call", "put"))
     assert c - p == pytest.approx(100 * math.exp(-0.0025) - 100 * math.exp(-0.01), abs=1e-12)      # parity
     assert options.svj_call(100, 100, 0.25, 0.04, 0.01, 0.04, 1, 0.04, 1e-5, 0, 0, 0, 0) == pytest.approx(c, abs=1e-5)
+
+
+def test_the_jump_model_is_fitted_to_a_smile_and_finds_its_prices():
+    """Gatheral table 5.5 at two times: what the fit says at a strike that it was not shown is right within .1 volatility point."""
+    m = dict(v0=0.0158, kappa=0.5394, theta=0.0439, xi=0.3038, rho=-0.6974, jumps=0.1308, alpha=-0.1151, delta=0.0967)
+
+    def vol(k, t, model):
+        price = options.svj_call(1.0, math.exp(k), t, 0.0, 0.0, **model)
+        lo, hi = 1e-3, 2.0
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if options.view_worth("call", 1.0, math.exp(k), t, 0.0, 0.0, mid, 0.0) < price else (lo, mid)
+        return lo
+
+    smiles = [{"tau": t, "points": [(i * 0.05 * math.sqrt(t), vol(i * 0.05 * math.sqrt(t), t, m)) for i in range(-8, 5)]} for t in (1 / 12, 0.5)]
+    got = options.svj_fit(smiles)
+    assert got["error"] < 5e-4 and vol(-0.07, 1 / 12, got["model"]) == pytest.approx(vol(-0.07, 1 / 12, m), abs=1e-3)
+    with pytest.raises(ValueError):
+        options.svj_fit([])

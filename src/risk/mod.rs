@@ -81,6 +81,13 @@ pub fn portfolio_equal_risk(py: Python<'_>, covariance: Vec<Vec<f64>>) -> PyResu
     py.allow_threads(|| portfolio::equal_risk(&covariance)).map_err(PyValueError::new_err)
 }
 
+/// (covariance, weight of the average correlation) of series[name][day]: shrunk, at today's volatilities, times scale².
+#[pyfunction]
+#[pyo3(signature = (series, vols=None, scale=1.0))]
+pub fn portfolio_covariance(py: Python<'_>, series: Vec<Vec<f64>>, vols: Option<Vec<f64>>, scale: f64) -> PyResult<(Vec<Vec<f64>>, f64)> {
+    py.allow_threads(|| correlation::scaled(&series.iter().map(|s| s.as_slice()).collect::<Vec<_>>(), vols.as_deref(), scale)).map_err(PyValueError::new_err)
+}
+
 /// Principal components of series[name][day]. JSON out.
 #[pyfunction]
 pub fn factors_pca_json(py: Python<'_>, series: Vec<Vec<f64>>) -> PyResult<String> {

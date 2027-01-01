@@ -142,6 +142,7 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(svj::price_svj_call, m)?)?;
     m.add_function(wrap_pyfunction!(svj::view_risk_price, m)?)?;
     m.add_function(wrap_pyfunction!(svj::view_worth, m)?)?;
+    m.add_function(wrap_pyfunction!(svj::svj_fit_json, m)?)?;
     m.add_function(wrap_pyfunction!(alpha::alpha_weigh_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_goals_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_sequential_json, m)?)?;
@@ -151,6 +152,7 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(risk::portfolio_book_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::portfolio_growth_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::portfolio_equal_risk, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::portfolio_covariance, m)?)?;
     m.add_function(wrap_pyfunction!(rl::rl_rewards_json, m)?)?;
     m.add_function(wrap_pyfunction!(rl::rl_hedge_yardstick_json, m)?)?;
     m.add_function(wrap_pyfunction!(rl::rl_hedge_band, m)?)?;
