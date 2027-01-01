@@ -47,6 +47,9 @@ pub struct Position {
     /// γ · equity: 10 by default, 2 is half Kelly.
     #[serde(default = "ten")]
     pub risk_aversion: f64,
+    /// Learned correction of the band (rl/correct.rs); theory if left out.
+    #[serde(default)]
+    pub correction: Option<crate::rl::correct::Correction>,
 }
 
 fn ten() -> f64 {
@@ -81,8 +84,13 @@ pub fn advise(p: &Position) -> Result<Advice, String> {
     // 1% of the price times the floor is 1 bp of the account.
     let floor = 1e-4 * p.equity / (0.01 * p.spot);
     let raw = at(p.risk_aversion)?;
-    let band = raw.max(floor);
-    let gap = p.net_delta - p.target;
+    // A correction widens or narrows the band and moves its middle by a part of its theoretical half width, towards more delta hedged.
+    let c = p.correction.unwrap_or(crate::rl::correct::Correction::THEORY);
+    if !c.allowed() {
+        return Err("a correction is a width of .5 to 3 and a centre of −.3 to .3".into());
+    }
+    let band = (raw * c.width).max(floor);
+    let gap = p.net_delta - p.target - c.centre * raw;
     let none = |reason: String| Advice { symbol: p.symbol.clone(), net_delta: p.net_delta, band, bands: [0.0; 3], floored: raw < floor, trade: 0.0, cost: 0.0, risk_removed: 0.0, reason };
     let bands = [at(3.0)?, raw, at(30.0)?];
     if gap.abs() <= band {
@@ -322,9 +330,23 @@ mod tests {
         assert!(ten.performance < three.performance && ten.cost < 0.6 * often.cost);
     }
 
+    #[test]
+    fn a_correction_of_nothing_is_theory_and_a_wild_one_is_refused() {
+        use crate::rl::correct::Correction;
+        let with = |c: Option<Correction>, d: f64| advise(&Position { correction: c, ..position(d) });
+        let plain = with(None, 200.0).unwrap();
+        assert_eq!(plain, with(Some(Correction::THEORY), 200.0).unwrap());
+        let wide = with(Some(Correction { width: 2.0, centre: 0.0 }), 200.0).unwrap();
+        assert!((wide.band - 2.0 * plain.band).abs() < 1e-9 && wide.trade.abs() < plain.trade.abs());
+        // The middle moves by .3 of theory's half width: that many shares fewer are sold.
+        let moved = with(Some(Correction { width: 1.0, centre: 0.3 }), 200.0).unwrap();
+        assert!(((moved.trade - plain.trade) - 0.3 * plain.band).abs() <= 1.0, "{moved:?} {plain:?}");
+        assert!(with(Some(Correction { width: 9.0, centre: 0.0 }), 200.0).is_err());
+    }
+
     fn position(net_delta: f64) -> Position {
         // 1,000 options of the plan's example: Γ .0927 each, equity so that γ = 10 / equity is 1/1000 on the whole.
-        Position { symbol: "X".into(), net_delta, target: 0.0, gamma: 92.7, spot: 100.0, cost: 0.0005, volatility: 0.15, years: 30.0 / 365.0, rate: 0.0, equity: 10_000.0, risk_aversion: 10.0 }
+        Position { symbol: "X".into(), net_delta, target: 0.0, gamma: 92.7, spot: 100.0, cost: 0.0005, volatility: 0.15, years: 30.0 / 365.0, rate: 0.0, equity: 10_000.0, risk_aversion: 10.0, correction: None }
     }
 
     #[test]

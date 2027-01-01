@@ -161,6 +161,11 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rl::rl_rewards_json, m)?)?;
     m.add_function(wrap_pyfunction!(rl::rl_hedge_yardstick_json, m)?)?;
     m.add_function(wrap_pyfunction!(rl::rl_hedge_band, m)?)?;
+    m.add_function(wrap_pyfunction!(rl::rl_correct_hedge_json, m)?)?;
+    m.add_function(wrap_pyfunction!(rl::rl_correct_orders_json, m)?)?;
+    m.add_function(wrap_pyfunction!(rl::rl_gate_json, m)?)?;
+    m.add_function(wrap_pyfunction!(rl::rl_replayed_json, m)?)?;
+    m.add_function(wrap_pyfunction!(rl::rl_act_json, m)?)?;
 
     // Breadth and signals: report cards, admission, speed, counts, formulas, networks
     m.add_function(wrap_pyfunction!(alpha::alpha_remainder_json, m)?)?;
@@ -187,6 +192,7 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(graph::graph_concentration_json, m)?)?;
     m.add_function(wrap_pyfunction!(graph::graph_neighbours, m)?)?;
     m.add_function(wrap_pyfunction!(graph::graph_random_links, m)?)?;
+    m.add_function(wrap_pyfunction!(graph::graph_net_json, m)?)?;
 
     // Option book: hedging by band, insurance, causes of a day, far strikes
     m.add_function(wrap_pyfunction!(risk::digital_value, m)?)?;

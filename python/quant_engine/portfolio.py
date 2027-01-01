@@ -83,7 +83,7 @@ def goals(fraction: float, target: float, floor: float, sharpe: Optional[float] 
     return _ask(_core.risk_goals_json, {"fraction": fraction, "target": target, "floor": floor, "sharpe": sharpe, "years": years})
 
 
-__all__ = ["best_ratio", "book", "causes", "components", "covariance", "equal_risk", "exposures", "goals", "growth", "least_risk"]
+__all__ = ["best_ratio", "book", "causes", "components", "covariance", "equal_risk", "exposures", "goals", "growth", "least_risk", "net_forecast"]
 
 
 def matched(last, new, variances: Sequence[float]) -> Dict[str, Any]:
@@ -120,3 +120,9 @@ def neighbours(links, value: Sequence[Optional[float]]) -> List[Optional[float]]
 def random_links(nodes: int, links, seed: int) -> List[tuple]:
     """As many links from each node, to nodes drawn at random: the control for `neighbours`."""
     return _core.graph_random_links(int(nodes), [tuple(x) for x in links], int(seed))
+
+
+def net_forecast(net, weeks) -> List[float]:
+    """Forecast of a graph network from its exported weights, one for each node (`src/graph/net.rs`). `weeks`: up to 12 pictures,
+    the oldest first, each with `inputs` of every node and `links` {type: [(to, from, weight)]}."""
+    return _core.graph_net_json(json.dumps({"net": dict(net), "weeks": [dict(w) for w in weeks]}, allow_nan=False))

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod features;
+pub mod net;
 
 /// A link between two nodes and its strength, above 0.
 pub type Link = (usize, usize, f64);
@@ -240,6 +241,18 @@ pub fn concentration(r: &Request) -> Result<Answer, String> {
     let largest = top.filter(|_| held > 0).map(|c| (c, share[c], (0..n).filter(|i| groups.group[*i] == c && r.risk[*i] != 0.0).map(|i| r.names[i].clone()).collect()));
     let loss = r.shock.as_ref().map(|s| spread(n, &r.links, s, r.passed_on)).transpose()?;
     Ok(Answer { groups, importance, largest, held, loss })
+}
+
+/// {"net": Net, "weeks": [Picture]} → one forecast for each node
+#[pyfunction]
+pub fn graph_net_json(py: Python<'_>, request: &str) -> PyResult<Vec<f64>> {
+    #[derive(Deserialize)]
+    struct Req {
+        net: net::Net,
+        weeks: Vec<net::Picture>,
+    }
+    let r: Req = serde_json::from_str(request).map_err(|e| PyValueError::new_err(format!("invalid network: {e}")))?;
+    py.allow_threads(|| r.net.forecast(&r.weeks)).map_err(PyValueError::new_err)
 }
 
 /// Groups, importance, the group that carries most of the book's risk, and the spread of a shock. JSON in, JSON out.

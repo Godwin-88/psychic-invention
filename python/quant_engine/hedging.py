@@ -19,11 +19,13 @@ def _ask(call, request: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def advise(symbol: str, net_delta: float, gamma: float, spot: float, cost: float, volatility: float, years: float, equity: float,
-           rate: float = 0.0, target: float = 0.0, risk_aversion: float = 10.0) -> Dict[str, Any]:
-    """band, bands (risk aversion 3, as set, 30), trade (signed, back to the edge), cost, risk_removed, reason."""
+           rate: float = 0.0, target: float = 0.0, risk_aversion: float = 10.0, correction: Optional[Mapping[str, float]] = None) -> Dict[str, Any]:
+    """band, bands (risk aversion 3, as set, 30), trade (signed, back to the edge), cost, risk_removed, reason. `correction`: learned
+    `width` and `centre` of the band (`learning.act`); None is theory."""
     return _ask(_core.hedge_advise_json, {
         "symbol": symbol, "net_delta": float(net_delta), "target": float(target), "gamma": float(gamma), "spot": float(spot), "cost": float(cost),
-        "volatility": float(volatility), "years": float(years), "rate": float(rate), "equity": float(equity), "risk_aversion": float(risk_aversion)})
+        "volatility": float(volatility), "years": float(years), "rate": float(rate), "equity": float(equity), "risk_aversion": float(risk_aversion),
+        "correction": dict(correction) if correction else None})
 
 
 def simulate(spot: float, strike: float, years: float, implied: float, realised: float, steps: int, paths: int = 10_000, seed: int = 0,
