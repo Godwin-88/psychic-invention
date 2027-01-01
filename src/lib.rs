@@ -1,3 +1,6 @@
+// `least_squares` asks which rows belong together; one group of all rows is meant as it stands.
+#![allow(clippy::single_range_in_vec_init)]
+
 use pyo3::prelude::*;
 
 pub mod black_scholes;
