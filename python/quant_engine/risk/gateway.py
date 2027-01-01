@@ -812,7 +812,14 @@ def extremes(holdings: Sequence[Holding], quotes: Mapping[str, Quote]) -> Dict[s
     return json.loads(_core.risk_extremes_json(json.dumps(req, allow_nan=False)))
 
 
+def sequential_breaker(results: Sequence[float], tau: float = 0.2, alpha: float = 0.01) -> Dict[str, Any]:
+    """A breaker that may be checked after every bet: `results` net of costs, in units of their known standard deviation,
+    oldest first. Without an edge it ever trips with a chance of at most `alpha`."""
+    return json.loads(_core.risk_sequential_json([float(x) for x in results], float(tau), float(alpha)))
+
+
 __all__ = [
+    "sequential_breaker",
     "CheckResult",
     "Holding",
     "Instrument",

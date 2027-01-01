@@ -1,0 +1,80 @@
+"""The whole book at once, with its proof (`src/risk/portfolio.rs`), and what moves the names together (`src/risk/factors.rs`).
+
+Every function raises ValueError when there is no proven answer. Whoever calls it opens nothing then."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, List, Mapping, Optional, Sequence
+
+from quant_engine import _core
+
+
+def _ask(call, request: Mapping[str, Any]) -> Dict[str, Any]:
+    return json.loads(call(json.dumps({k: v for k, v in request.items() if v is not None}, allow_nan=False)))
+
+
+def _table(x) -> List[List[float]]:
+    return [[float(v) for v in row] for row in x]
+
+
+def book(assets: Sequence[Mapping[str, Any]], covariance, kelly: float = 0.5, gross: Optional[float] = None, var_limit: Optional[float] = None,
+         z: float = 2.326, exposures: Sequence[Mapping[str, Any]] = (), groups: Sequence[Mapping[str, Any]] = ()) -> Dict[str, Any]:
+    """Weights that maximise mᵀw − ½(1/f)·wᵀΣw − cᵀ|w − w⁰| under every limit.
+
+    assets: name, mean, cost, holding, cap, short, open, locked, lot. Mean, covariance and cost belong to the same period.
+    The answer has weights, trades, value, the price of each limit, and the proof. `status` "restored": the holdings broke a
+    limit, and the trades only mend that."""
+    return _ask(_core.portfolio_book_json, {"assets": [dict(a) for a in assets], "covariance": _table(covariance), "kelly": kelly, "gross": gross,
+                                            "var_limit": var_limit, "z": z, "exposures": [{**e, "coef": [float(x) for x in e["coef"]]} for e in exposures], "groups": [dict(g) for g in groups]})
+
+
+def growth(returns, probabilities: Sequence[float], caps: Sequence[float], gross: Optional[float] = None, kelly: float = 0.5) -> Dict[str, Any]:
+    """Stakes that maximise Σπⱼ·ln(1 + wᵀRⱼ), times the Kelly fraction. returns[scenario][name], per dollar at risk, after costs."""
+    return _ask(_core.portfolio_growth_json, {"returns": _table(returns), "probabilities": [float(p) for p in probabilities],
+                                              "caps": [float(c) for c in caps], "gross": gross, "kelly": kelly})
+
+
+def equal_risk(covariance) -> List[float]:
+    return _core.portfolio_equal_risk(_table(covariance))
+
+
+def least_risk(covariance, cap: Optional[float] = None) -> Dict[str, Any]:
+    """Fully invested, long only, least variance."""
+    n = len(covariance)
+    return book([{"name": str(i), "cap": cap} for i in range(n)], covariance, kelly=1.0,
+                exposures=[{"name": "invested", "coef": [1.0] * n, "lower": 1.0, "upper": 1.0}])
+
+
+def best_ratio(covariance, excess: Sequence[float]) -> List[float]:
+    """Long-only weights with the highest ratio of excess return to risk: minimise yᵀΣy with excessᵀy = 1, w = y/Σy."""
+    top = max(float(x) for x in excess)
+    if not top > 0:
+        raise ValueError("no asset earns more than cash")
+    n = len(covariance)
+    y = book([{"name": str(i)} for i in range(n)], covariance, kelly=1.0,
+             exposures=[{"name": "excess", "coef": [float(x) / top for x in excess], "lower": 1.0, "upper": 1.0}])["weights"]
+    return [v / sum(y) for v in y]
+
+
+def components(series) -> Dict[str, Any]:
+    """Principal components of series[name][day]: loadings[k][name], variances, scores[k][day]."""
+    return json.loads(_core.factors_pca_json(_table(series)))
+
+
+def exposures(returns, market: Sequence[float], funds=(), sector: Sequence[Optional[int]] = (), styles=()) -> Dict[str, Any]:
+    """Market and sector slopes, moved a third towards 1, and ranked styles. returns[name][day], joined by date."""
+    return _ask(_core.factors_exposures_json, {"returns": _table(returns), "market": [float(x) for x in market], "funds": _table(funds), "sector": list(sector), "styles": [list(s) for s in styles]})
+
+
+def causes(weights: Sequence[float], covariance, loads, factor_covariance) -> Dict[str, Any]:
+    """Share of the variance by factor (the last one: own risk) and by name, and the number of separate bets."""
+    return _ask(_core.factors_causes_json, {"weights": [float(w) for w in weights], "covariance": _table(covariance), "loads": _table(loads), "factor_covariance": _table(factor_covariance)})
+
+
+def goals(fraction: float, target: float, floor: float, sharpe: Optional[float] = None, years: Optional[float] = None) -> Dict[str, Any]:
+    """Chance of reaching `target` before `floor`, and of ever falling to it, at this fraction of Kelly; and with half the edge."""
+    return _ask(_core.risk_goals_json, {"fraction": fraction, "target": target, "floor": floor, "sharpe": sharpe, "years": years})
+
+
+__all__ = ["best_ratio", "book", "causes", "components", "equal_risk", "exposures", "goals", "growth", "least_risk"]

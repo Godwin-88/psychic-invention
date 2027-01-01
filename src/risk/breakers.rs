@@ -221,6 +221,48 @@ pub fn strategy(r: &StrategyBreakerRequest) -> StrategyBreakerDecision {
     )
 }
 
+/// A breaker that may be looked at after every bet (plan DR5).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Sequential {
+    pub trip: bool,
+    /// Likelihood ratio now, and its largest value while the sum was negative.
+    pub ratio: f64,
+    pub worst: f64,
+    /// Bet at which it first passed the limit.
+    pub at: Option<usize>,
+    pub n: usize,
+    pub sum: f64,
+    pub limit: f64,
+}
+
+/// The mixture sequential probability ratio test (Robbins 1970): with S the sum of n results in units of their known
+/// standard deviation and a prior N(0, τ²) on the mean,
+///
+///   Λ = (1 + nτ²)^(−½)·exp(τ²S²/(2(1 + nτ²))).
+///
+/// Without an edge Λ is a martingale with mean 1, so the chance that it *ever* reaches 1/α is at most α (Ville 1939), however
+/// often one looks. It trips at 1/α with S < 0 and stays tripped: a good run afterwards does not undo it.
+pub fn sequential(results: &[f64], tau: f64, alpha: f64) -> Result<Sequential, String> {
+    if !(tau.is_finite() && tau > 0.0 && alpha > 0.0 && alpha < 1.0) || results.iter().any(|x| !x.is_finite()) {
+        return Err("needs finite results, a positive spread and a false-alarm rate in (0, 1)".into());
+    }
+    let (t2, limit) = (tau * tau, 1.0 / alpha);
+    let mut out = Sequential { trip: false, ratio: 1.0, worst: 0.0, at: None, n: results.len(), sum: 0.0, limit };
+    for (i, x) in results.iter().enumerate() {
+        out.sum += x;
+        let d = 1.0 + (i + 1) as f64 * t2;
+        out.ratio = (t2 * out.sum * out.sum / (2.0 * d) - 0.5 * d.ln()).min(700.0).exp();
+        if out.sum < 0.0 {
+            out.worst = out.worst.max(out.ratio);
+            if out.ratio >= limit && out.at.is_none() {
+                out.at = Some(i + 1);
+            }
+        }
+    }
+    out.trip = out.at.is_some();
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,5 +344,21 @@ mod tests {
             new.reason.starts_with("rare") && new.z < old.z,
             "{old:?} {new:?}"
         );
+    }
+
+    #[test]
+    fn a_breaker_for_every_look() {
+        // Plan DR5: τ .2, n 100, S −40 gives 269.
+        let r = sequential(&[-0.4; 100], 0.2, 0.01).unwrap();
+        assert!((r.ratio - 269.0).abs() < 1.0 && r.trip && r.sum < 0.0, "{r:?}");
+        assert!(!sequential(&[0.4; 100], 0.2, 0.01).unwrap().trip); // gains never trip it
+        assert!(sequential(&[f64::NAN], 0.2, 0.01).is_err());
+        assert!(!sequential(&[], 0.2, 0.01).unwrap().trip);
+        // 4,000 records without an edge, looked at 1,000 times each: under 1% (two-sided bound α, one side about half).
+        use rand::{rngs::StdRng, SeedableRng};
+        use rand_distr::{Distribution, StandardNormal};
+        let mut g = StdRng::seed_from_u64(7);
+        let false_alarms = (0..4000).filter(|_| sequential(&(0..1000).map(|_| StandardNormal.sample(&mut g)).collect::<Vec<f64>>(), 0.2, 0.01).unwrap().trip).count();
+        assert!(false_alarms < 40, "{false_alarms}");
     }
 }

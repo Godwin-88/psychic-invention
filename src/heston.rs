@@ -167,7 +167,7 @@ fn adaptive_simpson(f: &impl Fn(f64) -> f64, a: f64, b: f64, tol: f64, max_depth
 /// Integrate over [a, b] by splitting into `panels` sub-intervals, each refined
 /// adaptively. Splitting prevents the adaptive rule from terminating early on
 /// an oscillatory integrand whose coarse samples happen to agree.
-fn integrate_panels(f: impl Fn(f64) -> f64, a: f64, b: f64, panels: usize, tol: f64) -> f64 {
+pub(crate) fn integrate_panels(f: impl Fn(f64) -> f64, a: f64, b: f64, panels: usize, tol: f64) -> f64 {
     let h = (b - a) / panels as f64;
     let panel_tol = tol / panels as f64;
     (0..panels)

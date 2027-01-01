@@ -189,6 +189,80 @@ pub fn size(req: &SizeRequest) -> SizeResult {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct GoalRequest {
+    /// Fraction of full Kelly, in (0, 2).
+    pub fraction: f64,
+    /// Wealth to reach and wealth not to fall to, as multiples of today's.
+    pub target: f64,
+    pub floor: f64,
+    /// Yearly Sharpe ratio of the bets and the years given; both or neither.
+    #[serde(default)]
+    pub sharpe: Option<f64>,
+    #[serde(default)]
+    pub years: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Goals {
+    pub target_before_floor: f64,
+    pub ever_to_floor: f64,
+    pub target_in_time: Option<f64>,
+    pub floor_in_time: Option<f64>,
+    /// The same when the true edge is half of what is believed: the fraction is then twice as large.
+    pub half_edge: Option<Box<Goals>>,
+    /// Largest fraction that keeps P(ever to the floor) under 5% with the edge halved.
+    pub careful_fraction: f64,
+    pub warning: Option<String>,
+}
+
+/// What a size implies (plan SR8; Sinclair, *Volatility Trading* ch. 8; Thorp 2006 § 3). At a fraction c of Kelly the log of
+/// wealth drifts at (c − c²/2)·S² and moves with c·S, so with θ = 2/c − 1
+///
+///   P(B before A) = (A^(−θ) − 1)/(A^(−θ) − B^(−θ)),   P(ever A) = A^θ,
+///
+/// and within T years P = Φ((gT − b)/(s√T)) + e^(2gb/s²)·Φ((−gT − b)/(s√T)), b the distance in log wealth (Harrison 1985).
+pub fn goals(r: &GoalRequest) -> Result<Goals, String> {
+    let (c, a, b) = (r.fraction, r.floor, r.target);
+    if !(c > 0.0 && c < 2.0 && a > 0.0 && a < 1.0 && b > 1.0 && b.is_finite()) {
+        return Err("the fraction lies in (0, 2), the floor in (0, 1) and the target above 1".into());
+    }
+    let time = match (r.sharpe, r.years) {
+        (None, None) => None,
+        (Some(s), Some(t)) if s.is_finite() && s > 0.0 && t.is_finite() && t > 0.0 => Some((s, t)),
+        _ => return Err("the time needs a positive Sharpe ratio and a number of years".into()),
+    };
+    let at = |c: f64, s: f64| {
+        let theta = 2.0 / c - 1.0;
+        let (pa, pb) = (a.powf(theta), b.powf(-theta)); // both stay finite; (1 − A^θ)/(1 − A^θB^−θ)
+        let reach = |d: f64, up: f64| {
+            time.map(|(_, t)| {
+                let (g, v) = (up * (c * s * s - 0.5 * c * c * s * s), c * s * t.sqrt());
+                let far = crate::black_scholes::norm_cdf((-g * t - d) / v);
+                let tail = if far > 0.0 { (2.0 * g * d / (c * s).powi(2)).exp() * far } else { 0.0 };
+                (crate::black_scholes::norm_cdf((g * t - d) / v) + tail).clamp(0.0, 1.0)
+            })
+        };
+        Goals {
+            target_before_floor: if theta.abs() < 1e-9 { -a.ln() / (b / a).ln() } else { (1.0 - pa) / (1.0 - pa * pb) },
+            ever_to_floor: pa.min(1.0),
+            target_in_time: reach(b.ln(), 1.0),
+            floor_in_time: reach(-a.ln(), -1.0),
+            half_edge: None,
+            careful_fraction: 1.0 / (1.0 + 0.05f64.ln() / a.ln()),
+            warning: (c > 1.0).then(|| "above full Kelly more risk lowers growth".into()),
+        }
+    };
+    let s = time.map_or(1.0, |x| x.0);
+    let mut out = at(c, s);
+    if 2.0 * c < 2.0 {
+        out.half_edge = Some(Box::new(at(2.0 * c, s / 2.0)));
+    } else {
+        out.warning = Some("with half the edge this size has no growth left: in time it loses everything".into());
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,5 +395,22 @@ mod tests {
         // A cost without its unit fails closed.
         r.risk_unit = None;
         assert_eq!(size(&r).quantity, 0.0);
+    }
+
+    #[test]
+    fn what_a_size_implies() {
+        let g = |c| goals(&GoalRequest { fraction: c, target: 2.0, floor: 0.5, sharpe: None, years: None }).unwrap();
+        for (c, reach, ever) in [(1.0, 0.667, 0.5), (0.5, 0.889, 0.125), (0.25, 0.992, 0.0078)] {
+            assert!((g(c).target_before_floor - reach).abs() < 5e-4 && (g(c).ever_to_floor - ever).abs() < 5e-5, "{c}");
+        }
+        let half = g(0.5).half_edge.unwrap();
+        assert!((half.target_before_floor - g(1.0).target_before_floor).abs() < 1e-12); // half the edge at half Kelly is full Kelly
+        assert!(g(1.5).warning.is_some() && g(0.5).warning.is_none() && g(1.0).half_edge.is_none());
+        let careful = |floor| goals(&GoalRequest { fraction: 0.5, target: 2.0, floor, sharpe: None, years: None }).unwrap().careful_fraction;
+        assert!((careful(0.8) - 0.07).abs() < 0.005 && (careful(0.5) - 0.19).abs() < 0.005);
+        // Given for ever, the chance in time is the chance at all.
+        let long = goals(&GoalRequest { fraction: 0.5, target: 2.0, floor: 0.5, sharpe: Some(1.0), years: Some(1e5) }).unwrap();
+        assert!((long.floor_in_time.unwrap() - 0.125).abs() < 1e-6 && long.target_in_time.unwrap() > 0.999999);
+        assert!(goals(&GoalRequest { fraction: 2.0, target: 2.0, floor: 0.5, sharpe: None, years: None }).is_err());
     }
 }

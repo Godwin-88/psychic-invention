@@ -246,7 +246,14 @@ def edge(
     )
 
 
+def weigh(sources: Iterable[Mapping[str, Any]], correlation: Optional[Sequence[Sequence[float]]] = None, shared_days: float = 0.0) -> Dict[str, Any]:
+    """Weights of proven sources (source, z, ic, n) and what their combination is worth: edge in standard deviations of the
+    outcome and P(win). Sources with ic 0 are left out; without one there is no edge."""
+    return _call(_core.alpha_weigh_json, {"sources": [dict(s) for s in sources], "correlation": correlation, "shared_days": float(shared_days)})
+
+
 __all__ = [
+    "weigh",
     "bin_of",
     "calibrate",
     "edge",

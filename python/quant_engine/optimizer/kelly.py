@@ -78,7 +78,7 @@ def kelly_multi_asset(
     prob = cp.Problem(objective, constraints)
     prob.solve(verbose=False)
 
-    if prob.status not in ["optimal", "optimal_inaccurate"] or w.value is None:
+    if prob.status != "optimal" or w.value is None:
         raise ValueError(f"Kelly optimization failed: {prob.status}")
 
     w_val = np.array(w.value, dtype=float).flatten()

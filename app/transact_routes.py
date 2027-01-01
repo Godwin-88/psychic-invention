@@ -10,9 +10,10 @@ import numpy as np
 
 from .portfolio_engine import compute_portfolio_moments, compute_performance_metrics
 from quant_engine.risk.var import compute_var_all_methods
+from quant_engine import portfolio
 from quant_engine.optimizer.mvo import efficient_frontier, gmv_portfolio, tangency_portfolio, optimize_mvo
 from quant_engine.optimizer.black_litterman import blm_optimize
-from quant_engine.optimizer.risk_parity import risk_parity_erc, risk_parity_rrp
+from quant_engine.optimizer.risk_parity import risk_parity_erc
 from quant_engine.optimizer.hrp import hrp_weights
 from quant_engine.optimizer.kelly import kelly_single, kelly_growth_curve, kelly_multi_asset
 from .blotter.trade_store import get_trade_store
@@ -489,16 +490,12 @@ def post_optimize_blm(req: BLMRequest):
 
 @router.post("/optimize/risk-parity")
 def post_optimize_risk_parity(req: RiskParityRequest):
-    """Equal Risk Contribution + Relaxed RRP (M5 L3)."""
+    """Equal Risk Contribution (M5 L3)."""
     try:
         cov = np.array(req.covariance)
-        if req.rho > 0 and req.expected_returns:
-            res = risk_parity_rrp(
-                cov, np.array(req.expected_returns),
-                rho=req.rho, long_only=req.long_only,
-            )
-        else:
-            res = risk_parity_erc(cov)
+        if req.rho > 0:
+            raise ValueError("equal risk takes no expected returns; use the growth or the mean-variance portfolio")
+        res = risk_parity_erc(cov)
         return {
             "weights": res.weights.tolist(),
             "risk_contributions": res.risk_contributions.tolist(),
@@ -919,18 +916,13 @@ def post_factors_pca(req: PCARequest):
         # Standardise each column
         mu = R.mean(axis=0)
         sigma = R.std(axis=0, ddof=1)
-        sigma = np.where(sigma < 1e-12, 1.0, sigma)
+        if not (sigma > 0).all():
+            raise ValueError("a series that never moves has no components")
         R_std = (R - mu) / sigma
 
-        # Covariance of standardised returns = correlation matrix
-        C = np.cov(R_std.T, ddof=1)
-        if C.ndim == 0:
-            C = C.reshape(1, 1)
-        eigenvalues, eigenvectors = np.linalg.eigh(C)
-        # Sort descending
-        idx = np.argsort(eigenvalues)[::-1]
-        eigenvalues = eigenvalues[idx]
-        eigenvectors = eigenvectors[:, idx]
+        # Components of the standardised returns: eigenvalues of the correlation matrix
+        found = portfolio.components(R_std.T)
+        eigenvalues, eigenvectors = np.array(found["variances"]), np.array(found["loadings"]).T
 
         total_var = float(eigenvalues.sum())
         if total_var < 1e-12:
@@ -938,7 +930,7 @@ def post_factors_pca(req: PCARequest):
         explained_ratio = (eigenvalues / total_var).tolist()
         cumulative = np.cumsum(eigenvalues / total_var).tolist()
 
-        K = min(max(req.n_components, 1), N)
+        K = min(max(req.n_components, 1), len(eigenvalues))
         loadings = eigenvectors[:, :K].tolist()  # N × K
 
         # How many components to explain >= 80% variance

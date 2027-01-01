@@ -87,4 +87,20 @@ def min_eigenvalue(matrix: Sequence[Sequence[float]]) -> float:
     return _core.risk_min_eigenvalue([list(map(float, r)) for r in matrix])
 
 
-__all__ = ["Contract", "assignment_dates", "check_chain", "cost", "curve_rate", "greeks", "implied_vol", "min_eigenvalue", "profit_grid"]
+def svj_call(S: float, K: float, T: float, r: float, q: float, v0: float, kappa: float, theta: float, xi: float, rho: float,
+             jumps: float, alpha: float, delta: float) -> float:
+    """Call price with stochastic volatility and jumps (Bates 1996), `jumps` a year of mean `alpha` and spread `delta` in log price."""
+    return _core.price_svj_call(S, K, T, r, q, v0, kappa, theta, xi, rho, jumps, alpha, delta)
+
+
+def view_price_of_risk(p_up: float, years: float, vol: float, r: float, q: float = 0.0):
+    """(drift a year, market price of risk) that a probability of a rise over `years` implies."""
+    return _core.view_risk_price(float(p_up), float(years), float(vol), float(r), float(q))
+
+
+def view_worth(right: str, S: float, K: float, T: float, r: float, q: float, vol: float, price_of_risk: float) -> float:
+    """Present value of the payoff to someone with this view; 0 gives the Black-Scholes price."""
+    return _core.view_worth(right.upper().startswith("C"), float(S), float(K), float(T), float(r), float(q), float(vol), float(price_of_risk))
+
+
+__all__ = ["Contract", "assignment_dates", "check_chain", "cost", "curve_rate", "greeks", "implied_vol", "min_eigenvalue", "profit_grid", "svj_call", "view_price_of_risk", "view_worth"]

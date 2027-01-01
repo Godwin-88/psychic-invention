@@ -53,6 +53,12 @@ pub fn alpha_combine_json(request: &str) -> PyResult<String> {
     dump(&combine::combine(&r.components))
 }
 
+/// Weights of proven sources and the edge of their combination. JSON in, JSON out.
+#[pyfunction]
+pub fn alpha_weigh_json(request: &str) -> PyResult<String> {
+    dump(&combine::weigh(&parse("weigh request", request)?).map_err(PyValueError::new_err)?)
+}
+
 /// {"state": SkillState, "observations": [[x, y], ...], "half_life": h} → SkillState
 #[pyfunction]
 pub fn alpha_skill_update_json(request: &str) -> PyResult<String> {

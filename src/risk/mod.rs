@@ -9,11 +9,13 @@ pub mod book;
 pub mod breakers;
 pub mod correlation;
 pub mod costs;
+pub mod factors;
 pub mod gateway;
 pub mod hedge;
 pub mod hmm;
 pub mod open_orders;
 pub mod payoff;
+pub mod portfolio;
 pub mod recon;
 pub mod scenario;
 pub mod scenarios;
@@ -57,6 +59,57 @@ pub fn risk_report_json(py: Python<'_>, request: &str) -> PyResult<String> {
 #[pyfunction]
 pub fn risk_backtest_json(request: &str) -> PyResult<String> {
     dump(&backtest::score(&parse("backtest request", request)?).map_err(PyValueError::new_err)?)
+}
+
+/// The best whole book under every limit, with its proof and the price of each limit. JSON in, JSON out.
+#[pyfunction]
+pub fn portfolio_book_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let r: portfolio::BookRequest = parse("book request", request)?;
+    dump(&py.allow_threads(|| portfolio::book(&r)).map_err(PyValueError::new_err)?)
+}
+
+/// Growth-optimal stakes over scenarios, for payoffs that mean and variance do not describe. JSON in, JSON out.
+#[pyfunction]
+pub fn portfolio_growth_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let r: portfolio::GrowthRequest = parse("growth request", request)?;
+    dump(&py.allow_threads(|| portfolio::growth(&r)).map_err(PyValueError::new_err)?)
+}
+
+/// Weights that take the same risk from every name.
+#[pyfunction]
+pub fn portfolio_equal_risk(py: Python<'_>, covariance: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+    py.allow_threads(|| portfolio::equal_risk(&covariance)).map_err(PyValueError::new_err)
+}
+
+/// Principal components of series[name][day]. JSON out.
+#[pyfunction]
+pub fn factors_pca_json(py: Python<'_>, series: Vec<Vec<f64>>) -> PyResult<String> {
+    dump(&py.allow_threads(|| factors::pca(&series)).map_err(PyValueError::new_err)?)
+}
+
+/// Market, sector and style exposures of each name. JSON in, JSON out.
+#[pyfunction]
+pub fn factors_exposures_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let r: factors::ExposureRequest = parse("exposure request", request)?;
+    dump(&py.allow_threads(|| factors::exposures(&r)).map_err(PyValueError::new_err)?)
+}
+
+/// The variance of a book by cause and by name. JSON in, JSON out.
+#[pyfunction]
+pub fn factors_causes_json(request: &str) -> PyResult<String> {
+    dump(&factors::causes(&parse("causes request", request)?).map_err(PyValueError::new_err)?)
+}
+
+/// Chances of a target and of a floor at a fraction of Kelly. JSON in, JSON out.
+#[pyfunction]
+pub fn risk_goals_json(request: &str) -> PyResult<String> {
+    dump(&sizing::goals(&parse("goal request", request)?).map_err(PyValueError::new_err)?)
+}
+
+/// A breaker that may be checked after every bet: results in units of their known standard deviation. JSON out.
+#[pyfunction]
+pub fn risk_sequential_json(results: Vec<f64>, tau: f64, alpha: f64) -> PyResult<String> {
+    dump(&breakers::sequential(&results, tau, alpha).map_err(PyValueError::new_err)?)
 }
 
 /// Delta hedge per underlying, or of the whole book with one index. JSON in, JSON out.

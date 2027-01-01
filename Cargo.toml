@@ -1,6 +1,6 @@
 [package]
 name = "pricing_engine"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 
 [lib]
@@ -28,6 +28,8 @@ num-complex = "0.4"
 lazy_static = "1.4"
 serde = { version = "1", features = ["derive"] }  # risk-engine JSON interface
 serde_json = "1"
+# The cone solver behind the whole-book decision (src/risk/portfolio.rs); Apache-2.0, the one cvxpy uses.
+clarabel = { version = "0.11.1", default-features = false, features = ["serde"] }
 
 [dev-dependencies]
 pyo3 = { version = "0.22", features = ["auto-initialize"] }
