@@ -274,6 +274,12 @@ pub struct RiskLimits {
     pub exit_participation: f64,
     /// Option position / open interest of its contract.
     pub max_open_interest_pct: f64,
+    /// Worst cell of the scenario grid / equity (rules 5); also for correlations that fail.
+    pub scenario_limit_pct: f64,
+    /// |vega| weighted by maturity / equity, per point of 3-month volatility.
+    pub max_vega_pct: f64,
+    /// Largest possible loss of all options together / equity, without a model.
+    pub max_option_loss_pct: f64,
 }
 
 impl Default for RiskLimits {
@@ -312,6 +318,9 @@ impl Default for RiskLimits {
             max_exit_days: 1.0,
             exit_participation: 0.10,
             max_open_interest_pct: 0.05,
+            scenario_limit_pct: 0.10,
+            max_vega_pct: 0.005,
+            max_option_loss_pct: 0.10,
         }
     }
 }
@@ -359,6 +368,15 @@ pub struct MarketContext {
     pub sessions_to_expiry: BTreeMap<String, f64>,
     /// Option quotes that failed a test (`quotes::check`) → why. From rules 4 on they stop new risk.
     pub quote_problems: BTreeMap<String, String>,
+    /// Underlyings that are funds: they are not tested for the ±30% and −50% of a single company.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub funds: Vec<String>,
+    /// The market fund, whose volatility the volatility moves were measured against.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub market_vol: Option<f64>,
+    /// What a failed score of past forecasts multiplies VaR by (`backtest`), at least 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charge: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

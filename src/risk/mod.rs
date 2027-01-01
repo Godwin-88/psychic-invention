@@ -4,7 +4,10 @@
 //! (`risk_evaluate_json`, `risk_size_json`, `risk_reconcile_json`), so a
 //! request can be stored and replayed to reproduce a decision exactly.
 
+pub mod backtest;
+pub mod book;
 pub mod breakers;
+pub mod correlation;
 pub mod costs;
 pub mod gateway;
 pub mod hedge;
@@ -12,8 +15,11 @@ pub mod hmm;
 pub mod open_orders;
 pub mod payoff;
 pub mod recon;
+pub mod scenario;
+pub mod simulation;
 pub mod sizing;
 pub mod stats;
+pub mod tail;
 pub mod topography;
 pub mod types;
 pub mod valuation;
@@ -36,6 +42,19 @@ pub fn risk_evaluate_json(py: Python<'_>, request: &str) -> PyResult<String> {
     let req: types::EvaluateRequest = parse("risk request", request)?;
     let d = py.allow_threads(|| gateway::evaluate(&req));
     dump(&d)
+}
+
+/// The book's risk as the gate measures it: VaR by method, scenario grid, stability. JSON in, JSON out.
+#[pyfunction]
+pub fn risk_report_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let r: book::ReportRequest = parse("report request", request)?;
+    dump(&py.allow_threads(|| book::report(&r)))
+}
+
+/// Scores of past VaR and ES forecasts, and what to do about them. JSON in, JSON out.
+#[pyfunction]
+pub fn risk_backtest_json(request: &str) -> PyResult<String> {
+    dump(&backtest::score(&parse("backtest request", request)?).map_err(PyValueError::new_err)?)
 }
 
 /// Delta hedge per underlying, or of the whole book with one index. JSON in, JSON out.

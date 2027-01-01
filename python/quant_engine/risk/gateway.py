@@ -294,6 +294,9 @@ class RiskLimits:
     max_exit_days: float = 1.0
     exit_participation: float = 0.10
     max_open_interest_pct: float = 0.05
+    scenario_limit_pct: float = 0.10
+    max_vega_pct: float = 0.005
+    max_option_loss_pct: float = 0.10
 
     def __post_init__(self) -> None:
         for f in fields(self):
@@ -432,6 +435,29 @@ def evaluate(
 ) -> RiskDecision:
     """Run every pre-trade check on one order, or on a package (`order` + `legs`)."""
     return evaluate_request(build_request(order, portfolio, quotes, limits, now, legs))
+
+
+def report(
+    portfolio: PortfolioSnapshot,
+    quotes: Mapping[str, Quote],
+    context: Mapping[str, Any],
+    limits: Optional[RiskLimits] = None,
+    now: Optional[Union[datetime, float]] = None,
+) -> Dict[str, Any]:
+    """The book's risk with the gate's own calculation (Rust `risk::book`): VaR by method, ES, a simulated day,
+    the scenario grid, each name alone, correlations that fail, vega by maturity, and how stable a hedge stays.
+    `unknown` names the holdings that could not be measured: the figures are then not the whole book's."""
+    return json.loads(_core.risk_report_json(json.dumps({
+        "portfolio": portfolio.to_dict(), "quotes": {s: q.to_dict() for s, q in quotes.items()},
+        "limits": (limits or RiskLimits()).to_dict(), "context": dict(context),
+        "now": _epoch(now if now is not None else datetime.now(timezone.utc))}, allow_nan=True)))
+
+
+def backtest(days: Sequence[Mapping[str, float]], confidence: float = 0.99, es_level: float = 0.975) -> Dict[str, Any]:
+    """Scores of daily risk forecasts (Rust `risk::backtest`): Kupiec, Christoffersen, Acerbi & Szekely Z₂.
+    `days`: [{loss, var, var_es, es}], oldest first. {n, breaks, coverage_lr, cluster_lr, z2, verdict, charge}."""
+    return json.loads(_core.risk_backtest_json(json.dumps(
+        {"days": [dict(d) for d in days], "confidence": confidence, "es_level": es_level})))
 
 
 def value_book(request: Mapping[str, Any]) -> Dict[str, Any]:

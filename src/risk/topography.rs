@@ -74,6 +74,48 @@ pub fn extremes<'a>(
     out
 }
 
+/// The most the options on each underlying can lose at expiry beyond what its shares alone can lose, without a
+/// model (GraphAlpha plan TFR5). No figure of volatility enters, and no underlying offsets another.
+///
+/// The profit is a piecewise linear function of the price: its lowest point is at zero, at a strike, or, with more calls
+/// sold than covered, without limit; then the price at twice today's (or the highest strike) is charged. An option that
+/// expires before a short one on the same side protects nothing and counts as lost. None: a price is missing.
+pub fn option_loss<'a>(
+    book: impl IntoIterator<Item = (&'a Instrument, f64)>,
+    quotes: &BTreeMap<String, Quote>,
+) -> BTreeMap<String, Option<f64>> {
+    let mut by: BTreeMap<&str, Vec<(&Instrument, f64)>> = BTreeMap::new();
+    for (i, q) in book {
+        if i.asset_class != AssetClass::Event && q != 0.0 {
+            by.entry(i.underlying()).or_default().push((i, q));
+        }
+    }
+    let price = |s: &str| quotes.get(s).map(|q| q.mid()).filter(|p| p.is_finite() && *p > 0.0);
+    let one = |und: &str, legs: &[(&Instrument, f64)]| -> Option<f64> {
+        let options: Vec<_> = legs.iter().filter_map(|(i, q)| i.option.as_ref().map(|o| (*i, o, *q))).collect();
+        if options.is_empty() {
+            return Some(0.0);
+        }
+        let spot = price(und).or_else(|| options.iter().find_map(|(i, _, _)| quotes.get(&i.symbol)?.underlying_price))?;
+        let shares: f64 = legs.iter().filter(|(i, _)| i.option.is_none()).map(|(i, q)| q * i.multiplier()).sum();
+        // ISO dates sort as text.
+        let last_short = |r: Right| options.iter().filter(|(_, o, q)| *q < 0.0 && o.right == r).map(|(_, o, _)| o.expiry.as_str()).max().unwrap_or("");
+        let lasts = |o: &super::types::OptionSpec, q: f64| q < 0.0 || o.expiry.as_str() >= last_short(o.right);
+        let paid: f64 = options.iter().map(|(i, _, q)| Some(q * i.multiplier() * price(&i.symbol)?)).sum::<Option<f64>>()?;
+        let profit = |s: f64| {
+            shares * (s - spot) - paid
+                + options.iter().filter(|(_, o, q)| lasts(o, *q)).map(|(i, o, q)| {
+                    q * i.multiplier() * if o.right == Right::Call { (s - o.strike).max(0.0) } else { (o.strike - s).max(0.0) }
+                }).sum::<f64>()
+        };
+        let top = options.iter().map(|(_, o, _)| o.strike).fold(2.0 * spot, f64::max);
+        let worst = options.iter().map(|(_, o, _)| o.strike).chain([0.0, spot, top]).map(|s| -profit(s)).fold(0.0, f64::max);
+        // Long shares can go to nothing, short ones are charged a doubling: that is not the options' doing.
+        Some((worst - shares.abs() * spot).max(if shares == 0.0 { worst } else { 0.0 }))
+    };
+    by.into_iter().map(|(u, legs)| (u.to_string(), one(u, &legs))).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -87,6 +87,20 @@ impl Contract {
         self.due().map(|(t, d)| d * (-self.rate * t).exp()).sum()
     }
 
+    /// The same contract `days` later at the same market price. A dividend that goes ex in between has left
+    /// the price. None when it has expired.
+    pub fn after(&self, days: f64) -> Option<Contract> {
+        let dt = days * DAY;
+        if self.tau <= dt {
+            return None;
+        }
+        let mut x = self.clone();
+        x.tau -= dt;
+        x.spot -= self.dividends.iter().filter(|(t, _)| *t > 0.0 && *t <= dt).map(|(_, d)| d).sum::<f64>();
+        x.dividends.iter_mut().for_each(|d| d.0 -= dt);
+        Some(x)
+    }
+
     pub fn check(&self) -> Result<(), String> {
         let pos = |x: f64| x.is_finite() && x > 0.0;
         if !(pos(self.spot) && pos(self.strike) && pos(self.tau) && pos(self.sigma)) {
@@ -235,23 +249,7 @@ pub fn greeks(c: &Contract) -> Result<Greeks, String> {
     let h = 0.005_f64.min(0.5 * c.sigma);
     let vega = (with(&|x| x.sigma += h) - with(&|x| x.sigma -= h)) / (2.0 * h) / 100.0;
     let rho = with(&|x| x.rate += 0.0005) - with(&|x| x.rate -= 0.0005);
-    let later = if c.tau > DAY {
-        with(&|x| {
-            x.tau -= DAY;
-            x.dividends.iter_mut().for_each(|d| d.0 -= DAY);
-            // A dividend that goes ex within the day has left the price: the spot falls by it.
-            let gone: f64 = x
-                .dividends
-                .iter()
-                .zip(&c.dividends)
-                .filter(|(a, b)| a.0 <= 0.0 && b.0 > 0.0)
-                .map(|(a, _)| a.1)
-                .sum();
-            x.spot -= gone;
-        })
-    } else {
-        c.intrinsic()
-    };
+    let later = c.after(1.0).map_or_else(|| c.intrinsic(), |x| price(&x));
     Ok(Greeks {
         price: v.price,
         delta: v.delta,

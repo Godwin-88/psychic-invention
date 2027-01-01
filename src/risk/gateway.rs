@@ -67,6 +67,30 @@ fn bound_exposure(inst: &Instrument, quotes: &BTreeMap<String, Quote>) -> Option
     })
 }
 
+/// The option as the pricing functions take it, or `None` when a price, its volatility or its rate is missing.
+pub fn contract_of(inst: &Instrument, quotes: &BTreeMap<String, Quote>, today: i64) -> Option<crate::option::Contract> {
+    let (opt, q) = (inst.option.as_ref()?, quotes.get(&inst.symbol)?);
+    let p = q.pricing.as_ref()?;
+    let spot = q
+        .underlying_price
+        .filter(|x| positive(*x))
+        .or_else(|| quotes.get(&opt.underlying).map(|u| u.mid()))
+        .filter(|x| positive(*x))?;
+    let days = days_from_civil(&opt.expiry)? - today;
+    let c = crate::option::Contract {
+        spot,
+        strike: opt.strike,
+        tau: (days.max(0) as f64 / 365.0).max(1.0 / 365.0),
+        rate: p.rate,
+        sigma: q.implied_vol.filter(|x| positive(*x))?,
+        right: opt.right,
+        american: p.american,
+        dividend_yield: q.dividend_yield.filter(|x| x.is_finite()).unwrap_or(0.0),
+        dividends: p.dividends.clone(),
+    };
+    c.check().ok().map(|_| c)
+}
+
 /// Per-unit exposure, or `None` if a needed price is missing or invalid.
 pub fn instrument_exposure(
     inst: &Instrument,
@@ -99,20 +123,9 @@ pub fn instrument_exposure(
         .filter(|x| positive(*x))?;
     let days = days_from_civil(&opt.expiry)? - today;
     let tau = (days.max(0) as f64 / 365.0).max(1.0 / 365.0);
-    if let Some(p) = &q.pricing {
+    if q.pricing.is_some() {
         // Rules 4: no volatility means no Greeks, and unknown Greeks stop new risk. Never a default.
-        let g = crate::option::greeks(&crate::option::Contract {
-            spot: s,
-            strike: opt.strike,
-            tau,
-            rate: p.rate,
-            sigma: q.implied_vol.filter(|x| positive(*x))?,
-            right: opt.right,
-            american: p.american,
-            dividend_yield: q.dividend_yield.filter(|x| x.is_finite()).unwrap_or(0.0),
-            dividends: p.dividends.clone(),
-        })
-        .ok()?;
+        let g = crate::option::greeks(&contract_of(inst, quotes, today)?).ok()?;
         let m = inst.multiplier();
         return Some(Exposure {
             price: mid,
@@ -813,6 +826,7 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     let mut event_loss: BTreeMap<String, f64> = BTreeMap::new();
     let (mut event_loss_pre, mut event_loss_post) = (0.0, 0.0);
     let (mut vega, mut gamma) = (0.0, 0.0);
+    let mut vega_each: BTreeMap<&str, f64> = BTreeMap::new();
     let mut missing: Vec<&str> = Vec::new();
     for (hsym, (hinst, pre, post)) in &book {
         let e = match package.iter().position(|o| o.instrument.symbol == *hsym) {
@@ -853,6 +867,7 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         *gamma_post.entry(und.clone()).or_default() += post * e.dollar_gamma;
         *gamma_pre.entry(und).or_default() += pre * e.dollar_gamma;
         vega += post * e.vega;
+        vega_each.insert(hsym, e.vega);
         gamma += post * e.dollar_gamma;
     }
     if !missing.is_empty() {
@@ -953,6 +968,18 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
     let net_delta = furthest(delta_post.values().sum(), additive(&|p| p.exp.dollar_delta));
     let vega = furthest(vega, additive(&|p| p.exp.vega));
     let gamma = furthest(gamma, additive(&|p| p.exp.dollar_gamma));
+    // Rules 5: the whole book revalued (`book`). An exit is never refused for it, so it is not calculated for one.
+    let model = context.as_ref().filter(|x| x.rules >= super::book::RULES && !risk_reducing).map(|x| {
+        let all = book.values().map(|b| b.0).chain(coming.values().map(|x| x.0));
+        super::book::Model::new(all, quotes, &portfolio.returns_history, x, limits, today)
+    });
+    let post_book: BTreeMap<&str, f64> = book.iter().map(|(k, b)| (*k, b.2)).collect();
+    let pre_book: BTreeMap<&str, f64> = book.iter().map(|(k, b)| (*k, b.1)).collect();
+    // The side on which the position is more convex, with the volatility moving (TDR2).
+    let gamma = match model.as_ref().map(|m| m.side_gamma(&post_book, &open)) {
+        Some(w) if w > gamma.abs() => w.copysign(gamma),
+        _ => gamma,
+    };
     c.add(
         "dollar_delta",
         risk_reducing || net_delta.abs() <= limits.max_abs_dollar_delta,
@@ -1045,12 +1072,72 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         };
         (par.max(hs.map(|x| x.0).unwrap_or(0.0)), (hs, par))
     };
-    let (worst_post, (hs_post, par_post)) = open.worst(&delta_post, &gamma_post, var);
-    let (worst_pre, _) = open.worst(&delta_pre, &gamma_pre, var);
+    let (mut worst_post, (hs_post, par_post)) = open.worst(&delta_post, &gamma_post, var);
+    let (mut worst_pre, _) = open.worst(&delta_pre, &gamma_pre, var);
+    let mut because = None;
+    if let (Some(m), Some(ctx)) = (&model, context) {
+        let all = |d: &BTreeMap<String, f64>, g: &BTreeMap<String, f64>| {
+            let v = m.var(d, g);
+            (v.charged(), v)
+        };
+        let (post, v) = open.worst(&delta_post, &gamma_post, all);
+        let (pre, _) = open.worst(&delta_pre, &gamma_pre, all);
+        let why = v.because();
+        let mut text = format!("charged for {why}: {}, of which ES {}", money(post), money(v.shortfall));
+        (worst_post, worst_pre) = (worst_post.max(post), worst_pre.max(pre));
+        match m.simulate(&post_book, &open) {
+            Some(Ok(t)) => {
+                text.push_str(&format!(", simulated with volatility moving {}", money(t.var.max(t.es))));
+                worst_post = worst_post.max(t.var.max(t.es));
+                // The book as it was matters only when the limit is passed.
+                if (worst_post + event_loss_post) / equity > limits.var_limit_pct {
+                    if let Some(Ok(t)) = m.simulate(&pre_book, &open) {
+                        worst_pre = worst_pre.max(t.var.max(t.es));
+                    }
+                }
+            }
+            Some(Err(e)) => c.add("simulation", false, e, None, None),
+            None => {}
+        }
+        if let Some(k) = ctx.charge.filter(|k| *k > 1.0) {
+            (worst_post, worst_pre) = (worst_post * k, worst_pre * k);
+            text.push_str(&format!(", × {k} because past forecasts were too low"));
+        }
+        because = Some(text);
+        let now = |k: &str| BTreeMap::from_iter(book.iter().map(|(s, b)| (*s, (b.0, if k == "pre" { b.1 } else { b.2 }))));
+        // Every limit below is passed by a book that is no worse than before.
+        let mut limit = |name: &str, post: Option<f64>, pre: Option<f64>, cap: f64, detail: String| {
+            let share = post.map(|x| x / equity);
+            let ok = match (post, pre) {
+                (Some(a), Some(b)) => a <= b + 1e-9 * b.abs() || a / equity <= cap,
+                (Some(a), None) => a / equity <= cap,
+                _ => false,
+            };
+            c.add(name, ok, detail, share, Some(cap));
+        };
+        let (a, b) = (m.worst(&post_book, &open), m.worst(&pre_book, &open));
+        let known = m.unknown.is_empty();
+        limit("scenario", known.then_some(a.loss + event_loss_post), Some(b.loss + event_loss_pre), limits.scenario_limit_pct,
+            if known { format!("worst case {} ({:.1}% of equity): {}", money(a.loss + event_loss_post), (a.loss + event_loss_post) / equity * 100.0, a.what) }
+            else { format!("cannot revalue {}", m.unknown.join(", ")) });
+        let fail = |d, g| open.worst(d, g, |d: &BTreeMap<String, f64>, _: &BTreeMap<String, f64>| {
+            let f = m.failing(d);
+            (f.0.max(f.1), f)
+        });
+        let ((a, f), (b, _)) = (fail(&delta_post, &gamma_post), fail(&delta_pre, &gamma_pre));
+        limit("correlation_stress", Some(a), Some(b), limits.scenario_limit_pct,
+            format!("volatility × 1.5: {} if all holdings move together, {} if hedges come loose", money(f.0), money(f.1)));
+        let wv = |q| m.weighted_vega(q, &vega_each, &open);
+        let (a, b) = (wv(&post_book), wv(&pre_book));
+        limit("vega_by_maturity", Some(a), Some(b), limits.max_vega_pct, format!("{} per point of 3-month volatility", money(a)));
+        let (a, b) = (super::book::option_loss(&now("post"), &open, quotes), super::book::option_loss(&now("pre"), &open, quotes));
+        limit("option_loss", a, b, limits.max_option_loss_pct,
+            a.map_or("an option has no price".into(), |x| format!("the options can lose {} at expiry, without a model", money(x))));
+    }
     let var_post = worst_post + event_loss_post;
     let var_pre = worst_pre + event_loss_pre;
     let var_pct = var_post / equity;
-    let mut model = match hs_post {
+    let mut words = match hs_post {
         Some((hv, es)) => format!(
             "parametric {}, historical {}, ES {}",
             money(par_post),
@@ -1062,8 +1149,11 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
             money(par_post)
         ),
     };
+    if let Some(t) = because {
+        words.push_str(&format!("; {t}"));
+    }
     if event_loss_post > 0.0 {
-        model.push_str(&format!(
+        words.push_str(&format!(
             ", event contracts at worst case {}",
             money(event_loss_post)
         ));
@@ -1072,7 +1162,7 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
         "var_budget",
         var_post <= var_pre || var_pct <= limits.var_limit_pct,
         format!(
-            "post-trade 1d {:.0}% VaR {} ({:.2}% of equity; {model})",
+            "post-trade 1d {:.0}% VaR {} ({:.2}% of equity; {words})",
             conf * 100.0,
             money(var_post),
             var_pct * 100.0

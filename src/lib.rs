@@ -96,6 +96,8 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Phase 6 - Performance Monitoring
     // Risk engine (pre-trade gateway, sizing, reconciliation)
     m.add_function(wrap_pyfunction!(risk::risk_evaluate_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_report_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_backtest_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_size_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_reconcile_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::risk_hedge_json, m)?)?;
