@@ -13,34 +13,27 @@ def correlation_distance(corr: np.ndarray) -> np.ndarray:
     return np.sqrt(np.maximum(2 * (1 - np.clip(corr, -1, 1)), 0))
 
 
-def _cluster_var(cov: np.ndarray, start: int, end: int) -> float:
-    """Variance of cluster (equal-weight)."""
-    sub = cov[start:end, start:end]
-    k = end - start
-    w = np.ones(k) / k
-    return float(w @ sub @ w)
+def _cluster_var(cov: np.ndarray) -> float:
+    """Variance of a cluster held at its own inverse-variance weights (López de Prado 2016)."""
+    w = 1 / np.diag(cov)
+    w = w / w.sum()
+    return float(w @ cov @ w)
 
 
 def get_rec_bipart(cov: np.ndarray, n: int) -> np.ndarray:
-    """
-    Recursive bisection: alpha = 1 - cVar0/(cVar0+cVar1), weights by inverse cluster variance.
-    cov is in quasi-diagonal order. Returns weights.
-    """
+    """Recursive bisection in quasi-diagonal order: each half gets α = 1 − V₁/(V₁ + V₂) of its parent's weight."""
     w = np.ones(n)
-
-    def recurse(start: int, end: int) -> float:
-        if end - start <= 1:
-            return _cluster_var(cov, start, end) if start < end else 1e-12
+    parts = [(0, n)]
+    while parts:
+        start, end = parts.pop()
+        if end - start < 2:
+            continue
         mid = (start + end) // 2
-        cvar0 = recurse(start, mid)
-        cvar1 = recurse(mid, end)
-        tot = cvar0 + cvar1
-        alpha = (1 - cvar0 / tot) if tot > 1e-12 else 0.5
+        v0, v1 = _cluster_var(cov[start:mid, start:mid]), _cluster_var(cov[mid:end, mid:end])
+        alpha = 1 - v0 / (v0 + v1)
         w[start:mid] *= alpha
         w[mid:end] *= 1 - alpha
-        return tot
-
-    recurse(0, n)
+        parts += [(start, mid), (mid, end)]
     return w / w.sum()
 
 
@@ -55,7 +48,8 @@ def hrp_weights(cov: np.ndarray) -> Tuple[np.ndarray, np.ndarray, List]:
 
     # Correlation matrix
     vol = np.sqrt(np.diag(cov))
-    vol[vol < 1e-12] = 1e-12
+    if not (vol > 0).all():
+        raise ValueError("every asset needs a variance above 0")
     corr = cov / np.outer(vol, vol)
     dist = correlation_distance(corr)
     np.fill_diagonal(dist, 0)

@@ -205,6 +205,109 @@ pub fn historical_var_es(
     Some((var, es))
 }
 
+/// ((historical VaR, ES), delta-normal VaR) of the whole book when some names have too
+/// short a history of their own.
+///
+/// Such a name takes the returns of a stand-in (SPY or its sector fund) scaled to
+/// `fallback_vol` a day. It is charged twice, moving with the book and independent
+/// of it (√(known² + Σ own²)), and the larger figure counts, so a name nobody knows can
+/// never offset, or lower, the risk of the names we do know.
+pub fn simulated_var(
+    delta: &BTreeMap<String, f64>,
+    gamma: &BTreeMap<String, f64>,
+    returns: &BTreeMap<String, Vec<f64>>,
+    proxies: &BTreeMap<String, Vec<f64>>,
+    fallback_vol: f64,
+    confidence: f64,
+) -> (Option<(f64, f64)>, f64) {
+    let scaled: BTreeMap<String, Vec<f64>> = proxies
+        .iter()
+        .filter_map(|(k, r)| {
+            let sd = sample_cov(r, r).sqrt();
+            (sd.is_finite() && sd > 0.0)
+                .then(|| (k.clone(), r.iter().map(|x| x * fallback_vol / sd).collect()))
+        })
+        .collect();
+    let mut joint = returns.clone();
+    joint.extend(scaled.clone());
+    let split = |m: &BTreeMap<String, f64>, own: bool| -> BTreeMap<String, f64> {
+        m.iter()
+            .filter(|(k, _)| scaled.contains_key(*k) == own)
+            .map(|(k, v)| (k.clone(), *v))
+            .collect()
+    };
+    let known = historical_var_es(
+        &split(delta, false),
+        &split(gamma, false),
+        returns,
+        confidence,
+    );
+    let together = historical_var_es(delta, gamma, &joint, confidence);
+    let mut own = (0.0, 0.0);
+    for name in scaled.keys() {
+        let one = |m: &BTreeMap<String, f64>| {
+            BTreeMap::from([(name.clone(), m.get(name).copied().unwrap_or(0.0))])
+        };
+        if let Some((v, e)) = historical_var_es(&one(delta), &one(gamma), &joint, confidence) {
+            own = (own.0 + v * v, own.1 + e * e);
+        }
+    }
+    let hs = known.map(|(v, e)| {
+        let apart = ((v * v + own.0).sqrt(), (e * e + own.1).sqrt());
+        together.map_or(apart, |t| (t.0.max(apart.0), t.1.max(apart.1)))
+    });
+    let parametric = delta_normal_var(delta, &joint, fallback_vol, confidence)
+        .max(delta_normal_var(delta, returns, fallback_vol, confidence));
+    (hs, parametric)
+}
+
+/// Smallest eigenvalue of a symmetric matrix (cyclic Jacobi rotations, at most 100 sweeps).
+///
+/// Below zero no set of assets can have these correlations (Taleb, *Dynamic Hedging*, p. 457).
+pub fn min_eigenvalue(m: &[Vec<f64>]) -> Result<f64, String> {
+    let n = m.len();
+    if n == 0 || m.iter().any(|r| r.len() != n || r.iter().any(|x| !x.is_finite())) {
+        return Err("the matrix must be square and finite".into());
+    }
+    let mut a = m.to_vec();
+    for i in 0..n {
+        for j in 0..i {
+            if (a[i][j] - a[j][i]).abs() > 1e-9 * (1.0 + a[i][j].abs()) {
+                return Err("the matrix is not symmetric".into());
+            }
+        }
+    }
+    let scale: f64 = a.iter().flatten().map(|x| x * x).sum::<f64>().max(f64::MIN_POSITIVE);
+    for _ in 0..100 {
+        let off: f64 = (0..n).flat_map(|i| (0..i).map(move |j| (i, j))).map(|(i, j)| a[i][j] * a[i][j]).sum();
+        if off <= 1e-30 * scale {
+            return Ok((0..n).map(|i| a[i][i]).fold(f64::INFINITY, f64::min));
+        }
+        for p in 0..n {
+            for q in p + 1..n {
+                if a[p][q] == 0.0 {
+                    continue;
+                }
+                let th = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+                let t = 1.0_f64.copysign(th) / (th.abs() + (th * th + 1.0).sqrt());
+                let c = 1.0 / (t * t + 1.0).sqrt();
+                let s = t * c;
+                for row in a.iter_mut() {
+                    let (x, y) = (row[p], row[q]);
+                    row[p] = c * x - s * y;
+                    row[q] = s * x + c * y;
+                }
+                for k in 0..n {
+                    let (x, y) = (a[p][k], a[q][k]);
+                    a[p][k] = c * x - s * y;
+                    a[q][k] = s * x + c * y;
+                }
+            }
+        }
+    }
+    Err("the eigenvalues did not converge".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +389,28 @@ mod tests {
         let v = delta_normal_var(&e, &none, 0.02, 0.99);
         assert!((v - norm_ppf(0.99) * 0.02 * 1e6 * 2f64.sqrt()).abs() < 1e-6);
     }
+
+    #[test]
+    fn an_unknown_name_never_lowers_the_risk_of_the_known_book() {
+        let spy: Vec<f64> = (0..300)
+            .map(|i| 0.01 * ((i * 37 % 101) as f64 / 50.0 - 1.0))
+            .collect();
+        let returns = BTreeMap::from([("SPY".to_string(), spy.clone())]);
+        let proxies = BTreeMap::from([("NEW".to_string(), spy)]);
+        let g = BTreeMap::new();
+        let var = |new: f64| {
+            let d = BTreeMap::from([("SPY".to_string(), 1e5), ("NEW".to_string(), new)]);
+            let (hs, p) = simulated_var(&d, &g, &returns, &proxies, 0.03, 0.99);
+            (hs.unwrap().0, p)
+        };
+        let base = var(0.0);
+        for new in [100.0, -100.0, 20_000.0, -20_000.0] {
+            let v = var(new);
+            assert!(v.0 >= base.0 && v.1 >= base.1, "{new}: {v:?} vs {base:?}");
+        }
+        // Moving with the book, a long adds in full: 0.03/σ_SPY times its size.
+        assert!(var(20_000.0).0 > var(-20_000.0).0);
+    }
 }
 
 /// Split ratios checked by `probable_split`: forward k-for-1 and reverse 1-for-k.
@@ -311,4 +436,20 @@ pub fn probable_split(returns: &[f64]) -> Option<(usize, f64)> {
             .any(|&k| ((g * k) - 1.0).abs() <= 0.01 || ((g / k) - 1.0).abs() <= 0.01)
             .then_some((i, r))
     })
+}
+
+#[cfg(test)]
+mod eigen_tests {
+    use super::min_eigenvalue;
+
+    #[test]
+    fn impossible_correlations_have_a_negative_eigenvalue() {
+        // Equal correlation ρ of n names: 1 − ρ and 1 + (n − 1)ρ.
+        let eq = |n: usize, r: f64| (0..n).map(|i| (0..n).map(|j| if i == j { 1.0 } else { r }).collect()).collect::<Vec<Vec<f64>>>();
+        assert!((min_eigenvalue(&eq(5, 0.3)).unwrap() - 0.7).abs() < 1e-12);
+        assert!((min_eigenvalue(&eq(4, -0.5)).unwrap() + 0.5).abs() < 1e-12);
+        // A with B .9, B with C .9, A with C −.9 cannot be.
+        assert!(min_eigenvalue(&[vec![1.0, 0.9, -0.9], vec![0.9, 1.0, 0.9], vec![-0.9, 0.9, 1.0]]).unwrap() < -0.7);
+        assert!(min_eigenvalue(&[vec![1.0, 0.2], vec![0.3, 1.0]]).is_err());
+    }
 }

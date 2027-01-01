@@ -34,6 +34,23 @@ pub fn price_american_lr(
     is_call: bool,
     steps: usize,
 ) -> AmericanResult {
+    lr_tree(s, k, tau, r, sigma, q, is_call, steps, &[])
+}
+
+/// The tree on `s`; `left[i]` is added to the stock at step i before exercise is tested (the present
+/// value of cash dividends still to come, `option::tree`). At expiry nothing is added.
+#[allow(clippy::too_many_arguments)]
+pub fn lr_tree(
+    s: f64,
+    k: f64,
+    tau: f64,
+    r: f64,
+    sigma: f64,
+    q: f64,
+    is_call: bool,
+    steps: usize,
+    left: &[f64],
+) -> AmericanResult {
     // Leisen–Reimer requires an odd number of steps.
     let n = if steps.is_multiple_of(2) { steps + 1 } else { steps };
     let nf = n as f64;
@@ -54,10 +71,12 @@ pub fn price_american_lr(
 
     let payoff = |st: f64| if is_call { (st - k).max(0.0) } else { (k - st).max(0.0) };
 
+    // Powers once, not at each of the n²/2 nodes (that was nearly all the time taken).
+    let up: Vec<f64> = (0..=n).map(|j| s * u.powi(j as i32)).collect();
+    let down: Vec<f64> = (0..=n).map(|j| d.powi(j as i32)).collect();
+
     // Terminal values. Node j has j up-moves.
-    let mut values: Vec<f64> = (0..=n)
-        .map(|j| payoff(s * u.powi(j as i32) * d.powi((n - j) as i32)))
-        .collect();
+    let mut values: Vec<f64> = (0..=n).map(|j| payoff(up[j] * down[n - j])).collect();
     let mut european: Vec<f64> = values.clone();
 
     // Keep the two earliest layers for delta/gamma.
@@ -65,8 +84,9 @@ pub fn price_american_lr(
     let mut layer2 = [0.0; 3];
 
     for step in (0..n).rev() {
+        let add = left.get(step).copied().unwrap_or(0.0);
         for j in 0..=step {
-            let st = s * u.powi(j as i32) * d.powi((step - j) as i32);
+            let st = up[j] * down[step - j] + add;
             let cont = pu * values[j + 1] + pd * values[j];
             values[j] = cont.max(payoff(st));
             european[j] = pu * european[j + 1] + pd * european[j];

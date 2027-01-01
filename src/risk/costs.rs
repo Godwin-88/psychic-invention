@@ -155,6 +155,86 @@ pub fn estimate(r: &CostRequest) -> Result<Cost, String> {
     })
 }
 
+/// An option trade: what it costs, also in points of volatility (GraphAlpha plan SR4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OptionCostRequest {
+    pub bid: f64,
+    pub ask: f64,
+    /// $ per share for one point of volatility.
+    pub vega: f64,
+    /// Forecast yearly volatility, as a fraction.
+    pub sigma: f64,
+    /// One-way cost of trading the underlying when hedging, as a fraction.
+    #[serde(default)]
+    pub hedge_cost: f64,
+    /// Years between hedges; 0 when the position is not hedged.
+    #[serde(default)]
+    pub hedge_every: f64,
+    /// Short gamma: an option sold.
+    pub sold: bool,
+    /// Fee per contract and side, $.
+    #[serde(default)]
+    pub fee: f64,
+    #[serde(default = "hundred")]
+    pub multiplier: f64,
+}
+
+fn hundred() -> f64 {
+    100.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OptionCost {
+    /// Half the spread and the fee for one contract, one side, $.
+    pub per_side_usd: f64,
+    /// The same as a fraction of the midpoint.
+    pub per_side: f64,
+    /// Buying at the ask and selling at the bid, with both fees, $.
+    pub round_trip_usd: f64,
+    /// Volatility at which the hedged position earns nothing.
+    pub breakeven_vol: f64,
+    pub half_spread_points: f64,
+    pub hedge_points: f64,
+    pub total_points: f64,
+}
+
+/// Break-even volatility with hedging costs: σ̂ = σ√(1 ± (λ/σ)·√(8/(πΔt))), + short gamma, − long
+/// (Leland 1985; Sinclair, *Volatility Trading*, ch. 6). No two-sided quote, no vega or no volatility
+/// left after costs: an error, so no trade.
+pub fn option_cost(r: &OptionCostRequest) -> Result<OptionCost, String> {
+    if !(pos(r.bid) && pos(r.ask) && r.ask > r.bid) {
+        return Err("an option needs a bid and a higher ask".into());
+    }
+    if !(pos(r.vega) && pos(r.sigma) && pos(r.multiplier)) {
+        return Err("vega and volatility must be positive".into());
+    }
+    if !(r.hedge_cost.is_finite() && r.hedge_cost >= 0.0 && r.hedge_every.is_finite() && r.hedge_every >= 0.0 && r.fee.is_finite() && r.fee >= 0.0) {
+        return Err("costs must not be negative".into());
+    }
+    let half = 0.5 * (r.ask - r.bid) + r.fee / r.multiplier;
+    let breakeven = if r.hedge_every > 0.0 {
+        let k = r.hedge_cost / r.sigma * (8.0 / (std::f64::consts::PI * r.hedge_every)).sqrt();
+        let inner = if r.sold { 1.0 + k } else { 1.0 - k };
+        if inner <= 0.0 {
+            return Err("hedging costs more than the option can earn".into());
+        }
+        r.sigma * inner.sqrt()
+    } else {
+        r.sigma
+    };
+    let half_spread_points = half / r.vega;
+    let hedge_points = 100.0 * (breakeven - r.sigma).abs();
+    Ok(OptionCost {
+        per_side_usd: half * r.multiplier,
+        per_side: half / (0.5 * (r.bid + r.ask)),
+        round_trip_usd: 2.0 * half * r.multiplier,
+        breakeven_vol: breakeven,
+        half_spread_points,
+        hedge_points,
+        total_points: half_spread_points + hedge_points,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,5 +289,29 @@ mod tests {
         assert!(estimate(&r).is_err());
         assert!(estimate(&req(f64::NAN, None)).is_err());
         assert!(estimate(&req(0.0, None)).is_err());
+    }
+
+    fn opt() -> OptionCostRequest {
+        OptionCostRequest { bid: 2.00, ask: 2.10, vega: 0.10, sigma: 0.15, hedge_cost: 5e-4, hedge_every: 1.0 / 252.0, sold: true, fee: 0.0, multiplier: 100.0 }
+    }
+
+    #[test]
+    fn break_even_volatility_of_a_hedged_option() {
+        // σ 15%, λ 5 bp: 15.62% short and 14.35% long, hedged daily; 15.28% and 14.71% weekly.
+        for (days, sold, want) in [(1.0, true, 0.1562), (1.0, false, 0.1435), (5.0, true, 0.1528), (5.0, false, 0.1471)] {
+            let c = option_cost(&OptionCostRequest { hedge_every: days / 252.0, sold, ..opt() }).unwrap();
+            assert!((c.breakeven_vol - want).abs() < 6e-5, "{} {}", c.breakeven_vol, want);
+        }
+        assert!(option_cost(&OptionCostRequest { hedge_cost: 0.02, sold: false, ..opt() }).is_err());
+    }
+
+    #[test]
+    fn an_option_round_trip_pays_the_spread() {
+        let c = option_cost(&opt()).unwrap();
+        assert!((c.round_trip_usd - 10.0).abs() < 1e-9 && (c.half_spread_points - 0.5).abs() < 1e-12);
+        let c = option_cost(&OptionCostRequest { fee: 0.65, hedge_every: 0.0, ..opt() }).unwrap();
+        assert!((c.round_trip_usd - 11.3).abs() < 1e-9 && c.hedge_points == 0.0);
+        assert!(option_cost(&OptionCostRequest { bid: 0.0, ..opt() }).is_err());
+        assert!(option_cost(&OptionCostRequest { vega: 0.0, ..opt() }).is_err());
     }
 }

@@ -21,6 +21,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::stats::norm_ppf;
+use crate::alpha::selection::{psr, sharpe_stats};
+use crate::alpha::tail::{imagined_loss, rare_losses};
 
 /// Ratios like 1 − 90/100 land a few ulps under their exact value
 /// (0.09999999999999998), so "at the limit" is compared with this slack:
@@ -103,6 +105,10 @@ pub struct StrategyBreakerParams {
     pub min_obs: usize,
     /// Forecast per-bet edge μ₀ the realised mean is tested against.
     pub expected_edge: f64,
+    /// 0: the t-test for every record. 2: records with rare large losses are judged by
+    /// the probabilistic Sharpe ratio with one imagined loss (`alpha::tail`).
+    pub rules: u32,
+    pub sells_options: bool,
 }
 
 impl Default for StrategyBreakerParams {
@@ -112,6 +118,8 @@ impl Default for StrategyBreakerParams {
             n_strategies: 1,
             min_obs: 30,
             expected_edge: 0.0,
+            rules: 0,
+            sells_options: false,
         }
     }
 }
@@ -176,6 +184,18 @@ pub fn strategy(r: &StrategyBreakerRequest) -> StrategyBreakerDecision {
         );
     }
     let mean = xs.iter().sum::<f64>() / n as f64;
+    if p.rules >= 2 && (p.sells_options || rare_losses(&xs)) {
+        let mut ys: Vec<f64> = xs.iter().map(|x| x - p.expected_edge).collect();
+        ys.extend(imagined_loss(&xs, None).map(|x| -x));
+        let better = sharpe_stats(&ys).map_or(0.0, |s| psr(s.sharpe, 0.0, s.n, s.skew, s.kurtosis));
+        let z = norm_ppf(better.clamp(1e-12, 1.0 - 1e-12));
+        return out(
+            z <= -z_crit,
+            format!("rare large losses: P(edge is there) = {better:.4} over {n} bets and one imagined loss, z = {z:+.2} vs −{z_crit:.2}"),
+            Some(mean),
+            Some(z),
+        );
+    }
     let var = xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n as f64 - 1.0);
     let se = (var / n as f64).sqrt();
     let diff = mean - p.expected_edge;
@@ -199,6 +219,48 @@ pub fn strategy(r: &StrategyBreakerRequest) -> StrategyBreakerDecision {
         Some(mean),
         Some(z),
     )
+}
+
+/// A breaker that may be looked at after every bet (plan DR5).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Sequential {
+    pub trip: bool,
+    /// Likelihood ratio now, and its largest value while the sum was negative.
+    pub ratio: f64,
+    pub worst: f64,
+    /// Bet at which it first passed the limit.
+    pub at: Option<usize>,
+    pub n: usize,
+    pub sum: f64,
+    pub limit: f64,
+}
+
+/// The mixture sequential probability ratio test (Robbins 1970): with S the sum of n results in units of their known
+/// standard deviation and a prior N(0, τ²) on the mean,
+///
+///   Λ = (1 + nτ²)^(−½)·exp(τ²S²/(2(1 + nτ²))).
+///
+/// Without an edge Λ is a martingale with mean 1, so the chance that it *ever* reaches 1/α is at most α (Ville 1939), however
+/// often one looks. It trips at 1/α with S < 0 and stays tripped: a good run afterwards does not undo it.
+pub fn sequential(results: &[f64], tau: f64, alpha: f64) -> Result<Sequential, String> {
+    if !(tau.is_finite() && tau > 0.0 && alpha > 0.0 && alpha < 1.0) || results.iter().any(|x| !x.is_finite()) {
+        return Err("needs finite results, a positive spread and a false-alarm rate in (0, 1)".into());
+    }
+    let (t2, limit) = (tau * tau, 1.0 / alpha);
+    let mut out = Sequential { trip: false, ratio: 1.0, worst: 0.0, at: None, n: results.len(), sum: 0.0, limit };
+    for (i, x) in results.iter().enumerate() {
+        out.sum += x;
+        let d = 1.0 + (i + 1) as f64 * t2;
+        out.ratio = (t2 * out.sum * out.sum / (2.0 * d) - 0.5 * d.ln()).min(700.0).exp();
+        if out.sum < 0.0 {
+            out.worst = out.worst.max(out.ratio);
+            if out.ratio >= limit && out.at.is_none() {
+                out.at = Some(i + 1);
+            }
+        }
+    }
+    out.trip = out.at.is_some();
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -259,5 +321,44 @@ mod tests {
         assert!(run(r.clone(), 1).trip);
         assert!(!run(r, 20).trip);
         assert!(run(vec![0.0, f64::NAN], 1).trip);
+    }
+
+    #[test]
+    fn rare_loss_records_use_the_sharpe_probability_and_others_do_not_change() {
+        let run = |r: &[f64], rules: u32| {
+            strategy(&StrategyBreakerRequest {
+                returns: r.to_vec(),
+                params: StrategyBreakerParams {
+                    rules,
+                    ..Default::default()
+                },
+            })
+        };
+        let plain = seq(100, -0.0025);
+        assert_eq!(run(&plain, 0), run(&plain, 2));
+        // 97 gains of 1 and three losses near 40: the t-test sees z ≈ −0.3 and waits.
+        let mut seller = vec![1.0; 97];
+        seller.extend([-35.0, -40.0, -45.0]);
+        let (old, new) = (run(&seller, 0), run(&seller, 2));
+        assert!(
+            new.reason.starts_with("rare") && new.z < old.z,
+            "{old:?} {new:?}"
+        );
+    }
+
+    #[test]
+    fn a_breaker_for_every_look() {
+        // Plan DR5: τ .2, n 100, S −40 gives 269.
+        let r = sequential(&[-0.4; 100], 0.2, 0.01).unwrap();
+        assert!((r.ratio - 269.0).abs() < 1.0 && r.trip && r.sum < 0.0, "{r:?}");
+        assert!(!sequential(&[0.4; 100], 0.2, 0.01).unwrap().trip); // gains never trip it
+        assert!(sequential(&[f64::NAN], 0.2, 0.01).is_err());
+        assert!(!sequential(&[], 0.2, 0.01).unwrap().trip);
+        // 4,000 records without an edge, looked at 1,000 times each: under 1% (two-sided bound α, one side about half).
+        use rand::{rngs::StdRng, SeedableRng};
+        use rand_distr::{Distribution, StandardNormal};
+        let mut g = StdRng::seed_from_u64(7);
+        let false_alarms = (0..4000).filter(|_| sequential(&(0..1000).map(|_| StandardNormal.sample(&mut g)).collect::<Vec<f64>>(), 0.2, 0.01).unwrap().trip).count();
+        assert!(false_alarms < 40, "{false_alarms}");
     }
 }

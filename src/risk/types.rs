@@ -140,6 +140,21 @@ pub struct Quote {
     /// Continuous dividend yield of the underlying, for option Greeks.
     #[serde(default)]
     pub dividend_yield: Option<f64>,
+    /// How the option is priced (rules 4). Without it: the formula and defaults of rules 1 to 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<OptionPricing>,
+}
+
+/// The market data an option is priced with, the same for the gate, the chain and every screen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OptionPricing {
+    /// Continuous rate for the option's own maturity.
+    pub rate: f64,
+    /// (years from the decision to the ex-date, cash per share).
+    #[serde(default)]
+    pub dividends: Vec<(f64, f64)>,
+    #[serde(default)]
+    pub american: bool,
 }
 
 impl Quote {
@@ -182,6 +197,35 @@ pub struct PortfolioSnapshot {
     /// Trading date `YYYY-MM-DD` for option expiries; defaults to the UTC date of `now`.
     #[serde(default)]
     pub today: Option<String>,
+    /// Orders on their way: accepted, submitted, part-filled or of unknown outcome.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_orders: Vec<OpenOrder>,
+    /// Why `equity` cannot be relied on (`valuation`); None when it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_unknown: Option<String>,
+}
+
+/// The unfilled part of an order the book may still have to keep.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenOrder {
+    pub client_order_id: String,
+    /// Legs with the same package fill together.
+    #[serde(default)]
+    pub package: Option<String>,
+    pub instrument: Instrument,
+    pub side: Side,
+    pub quantity: f64,
+    #[serde(default)]
+    pub limit_price: Option<f64>,
+}
+
+impl OpenOrder {
+    pub fn signed_qty(&self) -> f64 {
+        match self.side {
+            Side::Buy => self.quantity,
+            Side::Sell => -self.quantity,
+        }
+    }
 }
 
 /// Limits. Monetary limits are in account currency; `*_pct` are fractions.
@@ -219,6 +263,26 @@ pub struct RiskLimits {
     pub default_option_iv: f64,
     /// Daily vol assumed for an underlying with under 20 returns.
     pub fallback_daily_vol: f64,
+    /// Daily returns an underlying needs to be simulated on its own history.
+    pub min_history: usize,
+    /// Allow a position that is net short calls beyond the shares held.
+    pub allow_uncovered_calls: bool,
+    /// No new short option closer than this to expiry, in sessions.
+    pub min_sessions_short_option: f64,
+    /// Sessions to unwind a position while trading `exit_participation` of the volume.
+    pub max_exit_days: f64,
+    pub exit_participation: f64,
+    /// Option position / open interest of its contract.
+    pub max_open_interest_pct: f64,
+    /// Worst cell of the scenario grid / equity (rules 5); also for correlations that fail.
+    pub scenario_limit_pct: f64,
+    /// |vega| weighted by maturity / equity, per point of 3-month volatility.
+    pub max_vega_pct: f64,
+    /// Largest possible loss of all options together / equity, without a model.
+    pub max_option_loss_pct: f64,
+    /// At risk in one event contract, and in all contracts of one underlying and window / equity (rules 6).
+    pub max_event_contract_pct: f64,
+    pub max_event_window_pct: f64,
 }
 
 impl Default for RiskLimits {
@@ -251,6 +315,17 @@ impl Default for RiskLimits {
             risk_free_rate: 0.04,
             default_option_iv: 0.30,
             fallback_daily_vol: 0.03,
+            min_history: 250,
+            allow_uncovered_calls: false,
+            min_sessions_short_option: 5.0,
+            max_exit_days: 1.0,
+            exit_participation: 0.10,
+            max_open_interest_pct: 0.05,
+            scenario_limit_pct: 0.10,
+            max_vega_pct: 0.005,
+            max_option_loss_pct: 0.10,
+            max_event_contract_pct: 0.0025,
+            max_event_window_pct: 0.01,
         }
     }
 }
@@ -277,6 +352,52 @@ pub struct RiskDecision {
     pub leg_reference_prices: Vec<f64>,
 }
 
+/// What the gate itself found out about the market, and the version of its rules.
+///
+/// A request without a context is evaluated by the rules in force before it existed,
+/// so older stored decisions replay unchanged. With one, `returns_history` holds only
+/// names with a full history, joined by date, and everything missing is named here
+/// rather than left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MarketContext {
+    pub rules: u32,
+    /// Underlyings with a short history → the returns of a stand-in on the same dates.
+    pub proxies: BTreeMap<String, Vec<f64>>,
+    /// Underlyings with no usable history → why.
+    pub no_history: BTreeMap<String, String>,
+    /// Median daily volume over 20 sessions, in units, by symbol.
+    pub volume: BTreeMap<String, f64>,
+    /// Open interest in contracts, by option symbol.
+    pub open_interest: BTreeMap<String, f64>,
+    pub sessions_to_expiry: BTreeMap<String, f64>,
+    /// Option quotes that failed a test (`quotes::check`) → why. From rules 4 on they stop new risk.
+    pub quote_problems: BTreeMap<String, String>,
+    /// Underlyings that are funds: they are not tested for the ±30% and −50% of a single company.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub funds: Vec<String>,
+    /// The market fund, whose volatility the volatility moves were measured against.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub market_vol: Option<f64>,
+    /// What a failed score of past forecasts multiplies VaR by (`backtest`), at least 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charge: Option<f64>,
+    /// Event contracts, held, on their way or ordered → what decides them and how close that is (rules 6).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub events: BTreeMap<String, EventWindow>,
+}
+
+/// Contracts of the same `window` win and lose together.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EventWindow {
+    pub window: String,
+    /// Share of its life that is left.
+    pub left: f64,
+    /// Distance of the price from the strike in standard deviations of the time left; none: not known.
+    pub deviations: Option<f64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvaluateRequest {
     pub order: OrderProposal,
@@ -289,6 +410,8 @@ pub struct EvaluateRequest {
     pub limits: RiskLimits,
     /// Decision time, epoch seconds. Explicit so decisions replay exactly.
     pub now: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<MarketContext>,
 }
 
 /// Days since 1970-01-01 of a `YYYY-MM-DD` date (proleptic Gregorian).

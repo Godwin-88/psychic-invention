@@ -30,7 +30,7 @@ from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple, Union
 
-from quant_engine import _core
+from quant_engine._native import _core
 
 AssetClass = Literal["equity", "option", "crypto", "event"]
 Side = Literal["buy", "sell"]
@@ -136,6 +136,9 @@ class Quote:
     underlying_price: Optional[float] = None
     source: str = ""
     dividend_yield: Optional[float] = None  # continuous yield of the underlying
+    # Rules 4: {"rate", "dividends": [[years, cash]], "american"}; without it rules 1 to 3 price the option.
+    pricing: Optional[Mapping[str, Any]] = None
+    problem: Optional[str] = None  # why the quote must not be used for new risk; sent as context "quote_problems"
 
     @property
     def mid(self) -> float:
@@ -144,7 +147,7 @@ class Quote:
         return self.last
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "bid": float(self.bid),
             "ask": float(self.ask),
             "last": float(self.last or 0.0),
@@ -153,6 +156,9 @@ class Quote:
             "underlying_price": self.underlying_price,
             "dividend_yield": self.dividend_yield,
         }
+        if self.pricing is not None:
+            d["pricing"] = dict(self.pricing)
+        return d
 
 
 @dataclass(frozen=True)
@@ -191,6 +197,28 @@ class Holding:
         }
 
 
+@dataclass(frozen=True)
+class OpenOrder:
+    """The unfilled part of an order that was accepted and may still fill."""
+
+    client_order_id: str
+    instrument: Instrument
+    side: Side
+    quantity: float
+    limit_price: Optional[float] = None
+    package: Optional[str] = None  # legs of one package fill together
+
+    def to_dict(self) -> dict:
+        return {
+            "client_order_id": self.client_order_id,
+            "package": self.package,
+            "instrument": self.instrument.to_dict(),
+            "side": self.side,
+            "quantity": float(self.quantity),
+            "limit_price": self.limit_price,
+        }
+
+
 @dataclass
 class PortfolioSnapshot:
     equity: float
@@ -204,13 +232,15 @@ class PortfolioSnapshot:
     kill_switch: bool = False
     kill_switch_reason: Optional[str] = None
     today: Optional[date] = None
+    open_orders: Sequence[OpenOrder] = ()
+    value_unknown: Optional[str] = None  # why `equity` cannot be relied on
 
     def holding_list(self) -> List[Holding]:
         h = self.holdings
         return list(h.values()) if isinstance(h, Mapping) else list(h)
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "equity": float(self.equity),
             "holdings": [h.to_dict() for h in self.holding_list()],
             "peak_equity": self.peak_equity,
@@ -223,6 +253,11 @@ class PortfolioSnapshot:
             "kill_switch_reason": self.kill_switch_reason,
             "today": self.today.isoformat() if self.today else None,
         }
+        if self.open_orders:
+            d["open_orders"] = [o.to_dict() for o in self.open_orders]
+        if self.value_unknown:
+            d["value_unknown"] = self.value_unknown
+        return d
 
 
 @dataclass
@@ -253,6 +288,17 @@ class RiskLimits:
     risk_free_rate: float = 0.04
     default_option_iv: float = 0.30
     fallback_daily_vol: float = 0.03
+    min_history: int = 250
+    allow_uncovered_calls: bool = False
+    min_sessions_short_option: float = 5.0
+    max_exit_days: float = 1.0
+    exit_participation: float = 0.10
+    max_open_interest_pct: float = 0.05
+    scenario_limit_pct: float = 0.10
+    max_vega_pct: float = 0.005
+    max_option_loss_pct: float = 0.10
+    max_event_contract_pct: float = 0.0025
+    max_event_window_pct: float = 0.01
 
     def __post_init__(self) -> None:
         for f in fields(self):
@@ -330,11 +376,13 @@ def build_request(
     limits: Optional[RiskLimits] = None,
     now: Optional[Union[datetime, float]] = None,
     legs: Sequence[OrderProposal] = (),
+    context: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """The engine's complete input as JSON-ready data: store it to replay a decision.
 
     `legs` are further orders sent with `order` as one package (a spread):
-    the engine applies them all before the portfolio checks.
+    the engine applies them all before the portfolio checks. `context` is what the
+    gate found out about the market (types.rs `MarketContext`), with its rule version.
     """
     req = {
         "order": order.to_dict(),
@@ -345,6 +393,11 @@ def build_request(
     }
     if legs:
         req["legs"] = [leg.to_dict() for leg in legs]
+    if context is not None:
+        req["context"] = dict(context)
+        problems = {s: q.problem for s, q in quotes.items() if q.problem}
+        if problems and req["context"].get("rules", 0) >= 4:
+            req["context"]["quote_problems"] = problems
     return req
 
 
@@ -384,6 +437,39 @@ def evaluate(
 ) -> RiskDecision:
     """Run every pre-trade check on one order, or on a package (`order` + `legs`)."""
     return evaluate_request(build_request(order, portfolio, quotes, limits, now, legs))
+
+
+def report(
+    portfolio: PortfolioSnapshot,
+    quotes: Mapping[str, Quote],
+    context: Mapping[str, Any],
+    limits: Optional[RiskLimits] = None,
+    now: Optional[Union[datetime, float]] = None,
+) -> Dict[str, Any]:
+    """The book's risk with the gate's own calculation (Rust `risk::book`): VaR by method, ES, a simulated day,
+    the scenario grid, each name alone, correlations that fail, vega by maturity, and how stable a hedge stays.
+    `unknown` names the holdings that could not be measured: the figures are then not the whole book's."""
+    return json.loads(_core.risk_report_json(json.dumps({
+        "portfolio": portfolio.to_dict(), "quotes": {s: q.to_dict() for s, q in quotes.items()},
+        "limits": (limits or RiskLimits()).to_dict(), "context": dict(context),
+        "now": _epoch(now if now is not None else datetime.now(timezone.utc))}, allow_nan=True)))
+
+
+def backtest(days: Sequence[Mapping[str, float]], confidence: float = 0.99, es_level: float = 0.975) -> Dict[str, Any]:
+    """Scores of daily risk forecasts (Rust `risk::backtest`): Kupiec, Christoffersen, Acerbi & Szekely Z₂.
+    `days`: [{loss, var, var_es, es}], oldest first. {n, breaks, coverage_lr, cluster_lr, z2, verdict, charge}."""
+    return json.loads(_core.risk_backtest_json(json.dumps(
+        {"days": [dict(d) for d in days], "confidence": confidence, "es_level": es_level})))
+
+
+def value_book(request: Mapping[str, Any]) -> Dict[str, Any]:
+    """Net worth at exit prices (Rust `risk::valuation`): {equity, unknown, marks}.
+
+    `request`: cash, positions [{symbol, asset_class, quantity (signed), multiplier, quote,
+    last {price, ts}, doubt {price, ts}}], now, market_open, last_close, params. `unknown`
+    says why the value cannot be relied on: no good quote, or a jump seen only once.
+    """
+    return json.loads(_core.risk_value_json(json.dumps(request, allow_nan=True)))
 
 
 def default_limits() -> Dict[str, Any]:
@@ -674,11 +760,14 @@ def strategy_breaker(
     n_strategies: int = 1,
     min_obs: int = 30,
     expected_edge: float = 0.0,
+    rules: int = 0,
+    sells_options: bool = False,
 ) -> Dict[str, Any]:
     """One-sided test that a strategy's realised (net) returns are below its edge.
 
     Trips when z = (mean − edge)/(s/√n) ≤ −Φ⁻¹(1 − α/m) with n ≥ min_obs;
-    returns {trip, reason, n, mean, z, z_crit}.
+    returns {trip, reason, n, mean, z, z_crit}. With `rules=2`, option sellers and
+    records with rare large losses are judged by the probabilistic Sharpe ratio.
     """
     req = {
         "returns": [float(x) for x in returns],
@@ -687,12 +776,52 @@ def strategy_breaker(
             "n_strategies": int(n_strategies),
             "min_obs": int(min_obs),
             "expected_edge": float(expected_edge),
+            "rules": int(rules),
+            "sells_options": bool(sells_options),
         },
     }
     return json.loads(_core.risk_strategy_breaker_json(json.dumps(req, allow_nan=True)))
 
 
+def hedge(lines: Sequence[Mapping[str, Any]], spots: Mapping[str, float], band: float,
+          index: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Delta hedge in shares of each underlying, or of the book with one index.
+
+    `lines` hold {underlying, quantity, multiplier, delta} (delta per share, None if
+    unknown). Returns {symbol, net_delta, trade, reason} per name; trade is signed.
+    """
+    req = {"lines": [dict(x) for x in lines], "spots": dict(spots), "band": float(band),
+           "index": dict(index) if index else None}
+    return json.loads(_core.risk_hedge_json(json.dumps(req, allow_nan=False)))
+
+
+def payoff_bounds(legs: Sequence[Mapping[str, Any]], spot: float, shares: float = 0.0,
+                  share_cost: float = 0.0) -> Dict[str, Any]:
+    """Max profit and loss (None: unlimited), break-evens and stress loss at expiry, in $.
+
+    `legs` hold {strike, is_call, quantity, multiplier, price, expiry}. Raises ValueError
+    for legs that have no single payoff.
+    """
+    req = {"legs": [dict(x) for x in legs], "spot": float(spot), "shares": float(shares),
+           "share_cost": float(share_cost)}
+    return json.loads(_core.risk_payoff_json(json.dumps(req, allow_nan=False)))
+
+
+def extremes(holdings: Sequence[Holding], quotes: Mapping[str, Quote]) -> Dict[str, Any]:
+    """Shares held after a very large rise (`up`) or fall (`down`), per underlying, and the
+    P&L at −50% and +100% at expiry."""
+    req = {"holdings": [h.to_dict() for h in holdings], "quotes": {s: q.to_dict() for s, q in quotes.items()}}
+    return json.loads(_core.risk_extremes_json(json.dumps(req, allow_nan=False)))
+
+
+def sequential_breaker(results: Sequence[float], tau: float = 0.2, alpha: float = 0.01) -> Dict[str, Any]:
+    """A breaker that may be checked after every bet: `results` net of costs, in units of their known standard deviation,
+    oldest first. Without an edge it ever trips with a chance of at most `alpha`."""
+    return json.loads(_core.risk_sequential_json([float(x) for x in results], float(tau), float(alpha)))
+
+
 __all__ = [
+    "sequential_breaker",
     "CheckResult",
     "Holding",
     "Instrument",
@@ -708,6 +837,9 @@ __all__ = [
     "default_limits",
     "equity",
     "evaluate",
+    "extremes",
+    "hedge",
+    "payoff_bounds",
     "evaluate_request",
     "event_contract",
     "portfolio_breaker",
