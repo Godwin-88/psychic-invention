@@ -135,7 +135,7 @@ pub fn yardstick(w: &World) -> Result<Yardstick, String> {
                 ]
             })
             .collect();
-        let mut next: Vec<Vec<Vec<f64>>> = vec![Vec::with_capacity(NS); 4];
+        let mut next: Vec<Vec<Vec<f64>>> = (0..4).map(|_| Vec::with_capacity(NS)).collect();
         for row in new {
             row.into_iter().enumerate().for_each(|(r, v)| next[r].push(v));
         }
