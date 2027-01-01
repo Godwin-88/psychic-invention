@@ -273,3 +273,85 @@ __all__ = [
     "skill_posterior",
     "skill_update",
 ]
+
+
+def remainder(observations: Sequence[Mapping[str, Any]], controls: Sequence[Sequence[float]], as_of: int, half_life: float, horizon: int) -> Dict[str, Any]:
+    """Skill of what `controls` (one row for each observation) leave of a source's scores."""
+    return _call(_core.alpha_remainder_json, {"observations": [dict(o) for o in observations], "controls": [[float(v) for v in r] for r in controls],
+                                              "as_of": int(as_of), "half_life": float(half_life), "horizon": int(horizon)})
+
+
+def alike(a: Sequence[float], b: Sequence[float]) -> Optional[Tuple[float, float, float]]:
+    """(correlation, lower, upper 95% limit); None under 60 pairs or for a series that never moves."""
+    return _core.alpha_alike([float(x) for x in a], [float(x) for x in b])
+
+
+def breadth(names: float, rho: float, horizon: float) -> float:
+    """Independent results a year: (252/h)·m/(1 + (m − 1)ρ)."""
+    return _core.alpha_breadth(float(names), float(rho), float(horizon))
+
+
+def needed(ic: float, prior_n: float, level: float) -> Optional[float]:
+    """Independent results before a skill of `ic` is believed with probability `level`; None for a skill of 0 or less."""
+    return _core.alpha_needed(float(ic), float(prior_n), float(level))
+
+
+def point_card(forecast: Sequence[float], outcome: Sequence[float], horizon: int, level: bool = False) -> Dict[str, Any]:
+    """Bias, slope, loss against the simplest answers, and the faults found, of a forecast of a value."""
+    return _call(_core.alpha_point_card_json, {"forecast": [float(x) for x in forecast], "outcome": [float(x) for x in outcome], "horizon": int(horizon), "level": bool(level)})
+
+
+def share_card(shares: Sequence[float], horizon: int) -> Dict[str, Any]:
+    """The same for a forecast of a distribution: `shares` are F(y), where each outcome fell in it."""
+    return _call(_core.alpha_share_card_json, {"shares": [float(x) for x in shares], "horizon": int(horizon)})
+
+
+def compare_losses(first: Sequence[float], second: Sequence[float], horizon: int) -> Optional[Dict[str, float]]:
+    """Diebold-Mariano with the small-sample factor; below 0 the first is better."""
+    return json.loads(_core.alpha_compare_losses_json([float(x) for x in first], [float(x) for x in second], int(horizon)))
+
+
+def direction(called: Sequence[bool], came: Sequence[bool]) -> Dict[str, Any]:
+    """A source's calls of up and down against always up, the same as last time and the base rate."""
+    return _call(_core.alpha_direction_json, {"called": [bool(x) for x in called], "came": [bool(x) for x in came]})
+
+
+def model_card(request: Mapping[str, Any]) -> Dict[str, Any]:
+    """May this model record forecasts? Judged on ordered folds against equal weights and linear regression."""
+    return _call(_core.alpha_model_card_json, request)
+
+
+def speed(scores: Sequence[Sequence[Optional[float]]], returns: Sequence[Sequence[Optional[float]]], cost: float, folds: int = 5) -> Dict[str, Any]:
+    """Six ways to slow a signal down, and the one worth trading after costs."""
+    return _call(_core.alpha_speed_json, {"scores": [[_num(x) for x in d] for d in scores], "returns": [[_num(x) for x in d] for d in returns], "cost": float(cost), "folds": int(folds)})
+
+
+def surprise(hours: Sequence[Mapping[str, float]], weeks: float, prior_rate: float, prior_weeks: float = 1.0) -> Optional[Dict[str, Any]]:
+    """Chance of so many articles or more; None under 8 weeks of the name's own record."""
+    return _call(_core.alpha_surprise_json, {"hours": [dict(h) for h in hours], "weeks": float(weeks), "prior_rate": float(prior_rate), "prior_weeks": float(prior_weeks)})
+
+
+def fit(rows: Sequence[Sequence[float]], y: Sequence[float]) -> List[float]:
+    """Least squares: one coefficient for each column of `rows`."""
+    return _core.alpha_fit([[float(v) for v in r] for r in rows], [float(v) for v in y])
+
+
+def formula_inputs(text: str) -> Dict[str, int]:
+    """Inputs of a formula and how many days back each is asked for. ValueError says why it is not computable."""
+    return _core.formula_inputs(text)
+
+
+def formula_value(text: str, inputs: Mapping[str, Sequence[float]]) -> float:
+    """A formula's value now; each input is its history, oldest first. Unknown inputs are an error, never 0."""
+    return _core.formula_value(text, {k: [float(x) for x in v] for k, v in inputs.items()})
+
+
+def behaviour(returns, market: Sequence[float], funds, sector: Sequence[Optional[int]], start: int, vols=(), horizon: int = 5) -> List[Dict[str, Any]]:
+    """Reversal, momentum and jump of each name from day `start` on, on returns less market and sector; `returns[name][day]`, None where not known."""
+    return _call(_core.alpha_behaviour_json, {"returns": [[_num(x) for x in v] for v in returns], "market": [float(x) for x in market], "funds": [[float(x) for x in v] for v in funds],
+                                              "sector": list(sector), "vols": [[_num(x) for x in v] for v in vols], "from": int(start), "horizon": int(horizon)})
+
+
+def mean_correlation(series) -> float:
+    """Mean correlation of all pairs of `series[name][day]`."""
+    return _core.alpha_mean_correlation([[float(x) for x in v] for v in series])

@@ -228,6 +228,118 @@ fn directions(l: &[Vec<f64>]) -> Vec<Vec<f64>> {
     c
 }
 
+/// Components of a new fit with the names of the last one (GraphAlpha plan PCR1).
+#[derive(Debug, Clone, Serialize)]
+pub struct Matched {
+    /// new[k] is the last fit's factor that component k of the new fit continues; none: there was no such factor.
+    pub continues: Vec<Option<usize>>,
+    /// +1, or −1 where the new component has to be turned round.
+    pub sign: Vec<f64>,
+    /// |cosine| with the factor it continues. Under .9 it is another factor, and its history starts again.
+    pub likeness: Vec<f64>,
+    pub changed: Vec<bool>,
+    /// Neighbours whose variances differ by less than 10%: only the plane they span is known, not the two directions.
+    pub pairs: Vec<(usize, usize)>,
+}
+
+pub const SAME_FACTOR: f64 = 0.9;
+pub const PAIR: f64 = 0.10;
+
+/// Both fits over the same names in the same order. One-to-one, with the largest sum of |cosine|.
+pub fn matched(last: &[Vec<f64>], new: &[Vec<f64>], variances: &[f64]) -> Result<Matched, String> {
+    let m = new.first().map_or(0, Vec::len);
+    if m == 0 || variances.len() != new.len() || last.iter().chain(new).any(|v| v.len() != m || v.iter().any(|x| !x.is_finite()) || dot(v, v) <= 0.0) {
+        return Err("two sets of loadings over the same names are needed".into());
+    }
+    let cos = |a: &[f64], b: &[f64]| (dot(a, b) / (dot(a, a) * dot(b, b)).sqrt()).clamp(-1.0, 1.0);
+    let c: Vec<Vec<f64>> = new.iter().map(|n| last.iter().map(|l| cos(n, l)).collect()).collect();
+    let to = assign(&c.iter().map(|r| r.iter().map(|v| v.abs()).collect()).collect::<Vec<Vec<f64>>>());
+    let likeness: Vec<f64> = to.iter().enumerate().map(|(i, j)| j.map_or(0.0, |j| c[i][j].abs())).collect();
+    let largest = |v: &[f64]| v.iter().fold(0.0f64, |a, b| if b.abs() > a.abs() { *b } else { a });
+    let sign = to.iter().enumerate().map(|(i, j)| match j {
+        Some(j) if c[i][*j] != 0.0 => c[i][*j].signum(),
+        _ => largest(&new[i]).signum(),
+    }).collect();
+    let pairs = (1..new.len()).filter(|k| variances[k - 1] > 0.0 && (variances[k - 1] - variances[*k]) / variances[k - 1] < PAIR).map(|k| (k - 1, k)).collect();
+    Ok(Matched { changed: likeness.iter().map(|v| *v < SAME_FACTOR).collect(), continues: to, sign, likeness, pairs })
+}
+
+/// One column for each row with the largest sum (Kuhn 1955; shortest augmenting paths with potentials). Rows beyond the
+/// number of columns get none.
+fn assign(gain: &[Vec<f64>]) -> Vec<Option<usize>> {
+    let (rows, cols) = (gain.len(), gain.first().map_or(0, Vec::len));
+    let n = rows.max(cols);
+    let cost = |i: usize, j: usize| if i < rows && j < cols { -gain[i][j] } else { 0.0 };
+    let (mut u, mut v, mut row, mut way) = (vec![0.0; n + 1], vec![0.0; n + 1], vec![0usize; n + 1], vec![0usize; n + 1]);
+    for i in 1..=n {
+        row[0] = i;
+        let (mut at, mut least, mut used) = (0, vec![f64::INFINITY; n + 1], vec![false; n + 1]);
+        while row[at] != 0 {
+            used[at] = true;
+            let (mut step, mut next) = (f64::INFINITY, 0);
+            for j in 1..=n {
+                if used[j] {
+                    continue;
+                }
+                let d = cost(row[at] - 1, j - 1) - u[row[at]] - v[j];
+                if d < least[j] {
+                    (least[j], way[j]) = (d, at);
+                }
+                if least[j] < step {
+                    (step, next) = (least[j], j);
+                }
+            }
+            for j in 0..=n {
+                if used[j] {
+                    u[row[j]] += step;
+                    v[j] -= step;
+                } else {
+                    least[j] -= step;
+                }
+            }
+            at = next;
+        }
+        while at != 0 {
+            row[at] = row[way[at]];
+            at = way[at];
+        }
+    }
+    let mut out = vec![None; rows];
+    (1..=cols).filter(|j| row[*j] <= rows).for_each(|j| out[row[j] - 1] = Some(j - 1));
+    out
+}
+
+/// What is left of a return when market and sector are taken out (GraphAlpha plan QMR1):
+/// r − β·r_SPY − γ·(r_sector − β_sector·r_SPY), all over the same days.
+pub fn relative(own: f64, market: f64, sector: Option<f64>, beta: f64, gamma: Option<f64>, beta_sector: Option<f64>) -> Result<f64, String> {
+    let leg = match (sector, gamma, beta_sector) {
+        (Some(s), Some(g), Some(b)) => g * (s - b * market),
+        (None, None, None) => 0.0,
+        _ => return Err("a sector needs its return, its slope and its own beta".into()),
+    };
+    let v = own - beta * market - leg;
+    if v.is_finite() { Ok(v) } else { Err("a return or slope is not a number".into()) }
+}
+
+/// Weights in SPY and in each sector's fund that take market and sector out of a book: what the bets on relative returns hold
+/// beside the names. `sector[i]` is the fund of name i. Returns (SPY, fund of each sector).
+pub fn offsets(weight: &[f64], beta: &[f64], sector: &[Option<usize>], gamma: &[Option<f64>], beta_sector: &[f64]) -> Result<(f64, Vec<f64>), String> {
+    let n = weight.len();
+    if beta.len() != n || sector.len() != n || gamma.len() != n || sector.iter().flatten().any(|s| *s >= beta_sector.len()) {
+        return Err("a slope and a sector for each name are needed".into());
+    }
+    let mut fund = vec![0.0; beta_sector.len()];
+    let mut spy = 0.0;
+    for i in 0..n {
+        spy -= weight[i] * beta[i];
+        if let (Some(s), Some(g)) = (sector[i], gamma[i]) {
+            fund[s] -= weight[i] * g;
+            spy += weight[i] * g * beta_sector[s]; // the fund brings market with it
+        }
+    }
+    if spy.is_finite() && fund.iter().all(|f| f.is_finite()) { Ok((spy, fund)) } else { Err("a weight or slope is not a number".into()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,5 +408,54 @@ mod tests {
         let id: Vec<Vec<f64>> = (0..4).map(|i| (0..4).map(|j| if i == j { 1e-4 * (1.0 + 1e-3 * i as f64) } else { 0.0 }).collect()).collect();
         let r = causes(&CauseRequest { weights: vec![0.25; 4], covariance: id, loads: vec![], factor_covariance: vec![] }).unwrap();
         assert!((r.bets - 4.0).abs() < 1e-3, "{r:?}");
+    }
+
+    #[test]
+    fn factors_keep_their_names_and_signs() {
+        // Three factors of 20 names; the second fit has them in another order, one turned round.
+        let base: Vec<Vec<f64>> = (0..3).map(|i| noise(40 + i, 20)).collect();
+        let same = matched(&base, &base, &[3.0, 2.0, 1.0]).unwrap();
+        assert!(same.sign == [1.0; 3] && same.continues == [Some(0), Some(1), Some(2)] && same.changed == [false; 3] && same.pairs.is_empty());
+        let new = vec![base[1].iter().map(|v| -v).collect(), base[0].clone(), noise(99, 20)];
+        let m = matched(&base, &new, &[2.0, 1.9, 1.0]).unwrap();
+        assert!(m.continues == [Some(1), Some(0), Some(2)] && m.sign[0] == -1.0 && m.sign[1] == 1.0 && m.changed == [false, false, true] && m.pairs == [(0, 1)], "{m:?}");
+        // More components than before: one has nothing to continue.
+        let m = matched(&base[..2], &new, &[2.0, 1.5, 1.0]).unwrap();
+        assert!(m.continues[2].is_none() && m.changed[2] && m.likeness[2] == 0.0);
+    }
+
+    #[test]
+    fn the_assignment_is_the_best_of_all() {
+        // Against all 120 orders of 5; taking the largest first would be wrong for many of these.
+        fn all(k: usize, used: &mut Vec<usize>, g: &[Vec<f64>]) -> f64 {
+            if k == g.len() { return 0.0; }
+            (0..g.len()).filter(|j| !used.contains(j)).collect::<Vec<_>>().into_iter().map(|j| { used.push(j); let v = g[k][j] + all(k + 1, used, g); used.pop(); v }).fold(f64::NEG_INFINITY, f64::max)
+        }
+        for s in 0..200 {
+            let v = noise(s, 25);
+            let g: Vec<Vec<f64>> = (0..5).map(|i| v[5 * i..5 * i + 5].iter().map(|x| x.abs()).collect()).collect();
+            let a = assign(&g);
+            let sum: f64 = a.iter().enumerate().map(|(i, j)| g[i][j.unwrap()]).sum();
+            assert!((sum - all(0, &mut vec![], &g)).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn offsets_take_market_and_sector_out() {
+        // Two names in one sector, one in none: book plus offsets has no market and no sector return, whatever these are.
+        let (w, b, g) = ([0.4, -0.1, 0.2], [1.2, 0.8, 1.5], [Some(0.9), Some(1.1), None]);
+        let (sector, bs) = ([Some(0), Some(0), None], [1.3]);
+        let (spy, fund) = offsets(&w, &b, &sector, &g, &bs).unwrap();
+        for (m, s) in [(0.02, 0.05), (-0.03, 0.01), (0.0, -0.04)] {
+            let own = [0.003, -0.002, 0.001];
+            let r: Vec<f64> = (0..3).map(|i| b[i] * m + g[i].map_or(0.0, |g| g * (s - bs[0] * m)) + own[i]).collect();
+            let book = dot(&w, &r) + spy * m + fund[0] * s;
+            assert!((book - dot(&w, &own)).abs() < 1e-15);
+            for i in 0..3 {
+                let left = relative(r[i], m, g[i].map(|_| s), b[i], g[i], g[i].map(|_| bs[0])).unwrap();
+                assert!((left - own[i]).abs() < 1e-15);
+            }
+        }
+        assert!(relative(0.1, 0.0, Some(0.1), 1.0, None, None).is_err());
     }
 }

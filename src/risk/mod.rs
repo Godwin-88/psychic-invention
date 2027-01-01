@@ -17,6 +17,7 @@ pub mod open_orders;
 pub mod payoff;
 pub mod portfolio;
 pub mod recon;
+pub mod reversion;
 pub mod scenario;
 pub mod scenarios;
 pub mod simulation;
@@ -92,6 +93,32 @@ pub fn portfolio_covariance(py: Python<'_>, series: Vec<Vec<f64>>, vols: Option<
 #[pyfunction]
 pub fn factors_pca_json(py: Python<'_>, series: Vec<Vec<f64>>) -> PyResult<String> {
     dump(&py.allow_threads(|| factors::pca(&series)).map_err(PyValueError::new_err)?)
+}
+
+/// Components of a new fit with the names and signs of the last one. JSON out.
+#[pyfunction]
+pub fn factors_matched_json(last: Vec<Vec<f64>>, new: Vec<Vec<f64>>, variances: Vec<f64>) -> PyResult<String> {
+    dump(&factors::matched(&last, &new, &variances).map_err(PyValueError::new_err)?)
+}
+
+/// A return less what market and sector explain.
+#[pyfunction]
+#[pyo3(signature = (own, market, beta, sector=None, gamma=None, beta_sector=None))]
+pub fn factors_relative(own: f64, market: f64, beta: f64, sector: Option<f64>, gamma: Option<f64>, beta_sector: Option<f64>) -> PyResult<f64> {
+    factors::relative(own, market, sector, beta, gamma, beta_sector).map_err(PyValueError::new_err)
+}
+
+/// (weight in SPY, weight in each sector's fund) that take market and sector out of a book.
+#[pyfunction]
+pub fn factors_offsets(weight: Vec<f64>, beta: Vec<f64>, sector: Vec<Option<usize>>, gamma: Vec<Option<f64>>, beta_sector: Vec<f64>) -> PyResult<(f64, Vec<f64>)> {
+    factors::offsets(&weight, &beta, &sector, &gamma, &beta_sector).map_err(PyValueError::new_err)
+}
+
+/// Does a price turn back, go on, or show neither? JSON in, JSON out.
+#[pyfunction]
+pub fn risk_reversion_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let r: reversion::Request = parse("reversion request", request)?;
+    dump(&py.allow_threads(|| reversion::judge(&r)).map_err(PyValueError::new_err)?)
 }
 
 /// Market, sector and style exposures of each name. JSON in, JSON out.

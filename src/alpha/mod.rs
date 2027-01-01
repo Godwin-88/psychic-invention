@@ -3,15 +3,21 @@
 //! earned more autonomy. Pure functions with a JSON interface, like `risk`, so
 //! every decision can be stored and replayed.
 
+pub mod admission;
+pub mod behaviour;
 pub mod calibration;
 pub mod combine;
+pub mod counts;
 pub mod edge;
 pub mod evidence;
+pub mod ols;
 pub mod promotion;
 pub mod record;
+pub mod scorecard;
 pub mod search;
 pub mod selection;
 pub mod skill;
+pub mod smooth;
 pub mod tail;
 
 use pyo3::exceptions::PyValueError;
@@ -263,6 +269,104 @@ pub fn alpha_evidence_json(request: &str) -> PyResult<String> {
     let timing = evidence::timing(&r.observations, r.as_of, r.half_life, r.horizon)
         .map_err(PyValueError::new_err)?;
     dump(&serde_json::json!({"information": info, "timing": timing}))
+}
+
+/// Skill of what the controls leave of a score. {"observations", "controls": [[...]], as_of, half_life, horizon} → Evidence
+#[pyfunction]
+pub fn alpha_remainder_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    #[derive(Deserialize)]
+    struct R {
+        observations: Vec<evidence::Obs>,
+        controls: Vec<Vec<f64>>,
+        as_of: i64,
+        half_life: f64,
+        horizon: u32,
+    }
+    let r: R = parse("remainder request", request)?;
+    dump(&py.allow_threads(|| evidence::remainder(&r.observations, &r.controls, r.as_of, r.half_life, r.horizon)).map_err(PyValueError::new_err)?)
+}
+
+/// (correlation, lower limit, upper limit), or None under 60 pairs.
+#[pyfunction]
+pub fn alpha_alike(a: Vec<f64>, b: Vec<f64>) -> Option<(f64, f64, f64)> {
+    evidence::alike(&a, &b)
+}
+
+/// Independent results a year of `names` names a day, held `horizon` sessions, with a mean correlation `rho`.
+#[pyfunction]
+pub fn alpha_breadth(names: f64, rho: f64, horizon: f64) -> f64 {
+    evidence::breadth(names, rho, horizon)
+}
+
+/// Independent results needed before a skill of `ic` is believed.
+#[pyfunction]
+pub fn alpha_needed(ic: f64, prior_n: f64, level: f64) -> Option<f64> {
+    evidence::needed(ic, prior_n, level)
+}
+
+/// Report card of a forecast of a value. JSON in, JSON out.
+#[pyfunction]
+pub fn alpha_point_card_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let r: scorecard::PointRequest = parse("report card request", request)?;
+    dump(&py.allow_threads(|| scorecard::point(&r)).map_err(PyValueError::new_err)?)
+}
+
+/// Report card of a forecast of a distribution. JSON in, JSON out.
+#[pyfunction]
+pub fn alpha_share_card_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let r: scorecard::ShareRequest = parse("report card request", request)?;
+    dump(&py.allow_threads(|| scorecard::shares(&r)).map_err(PyValueError::new_err)?)
+}
+
+/// Are two series of losses different on average? {"difference", "t", "p"}, or null when they are equal throughout.
+#[pyfunction]
+pub fn alpha_compare_losses_json(first: Vec<f64>, second: Vec<f64>, horizon: usize) -> PyResult<String> {
+    dump(&scorecard::diebold_mariano(&first, &second, horizon).map_err(PyValueError::new_err)?)
+}
+
+/// Does a source beat always up, the same as last time and the base rate? JSON in, JSON out.
+#[pyfunction]
+pub fn alpha_direction_json(request: &str) -> PyResult<String> {
+    dump(&admission::direction(&parse("direction request", request)?).map_err(PyValueError::new_err)?)
+}
+
+/// May a model record forecasts? JSON in, JSON out.
+#[pyfunction]
+pub fn alpha_model_card_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let r: admission::ModelRequest = parse("model card request", request)?;
+    dump(&py.allow_threads(|| admission::model(&r)).map_err(PyValueError::new_err)?)
+}
+
+/// How slowly should a source be traded? JSON in, JSON out.
+#[pyfunction]
+pub fn alpha_speed_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let r: smooth::Request = parse("speed request", request)?;
+    dump(&py.allow_threads(|| smooth::choose(&r)).map_err(PyValueError::new_err)?)
+}
+
+/// Reversal, momentum and jump of each name and day, on returns less market and sector. JSON in, JSON out.
+#[pyfunction]
+pub fn alpha_behaviour_json(py: Python<'_>, request: &str) -> PyResult<String> {
+    let r: behaviour::Request = parse("price signal request", request)?;
+    dump(&py.allow_threads(|| behaviour::panel(&r)).map_err(PyValueError::new_err)?)
+}
+
+/// Mean correlation of series[name][day].
+#[pyfunction]
+pub fn alpha_mean_correlation(py: Python<'_>, series: Vec<Vec<f64>>) -> PyResult<f64> {
+    py.allow_threads(|| behaviour::mean_correlation(&series)).map_err(PyValueError::new_err)
+}
+
+/// How unusual is today's number of articles? JSON in; null under 8 weeks of record.
+#[pyfunction]
+pub fn alpha_surprise_json(request: &str) -> PyResult<String> {
+    dump(&counts::surprise(&parse("count request", request)?).map_err(PyValueError::new_err)?)
+}
+
+/// Least squares: one coefficient for each column of `rows`.
+#[pyfunction]
+pub fn alpha_fit(py: Python<'_>, rows: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<Vec<f64>> {
+    py.allow_threads(|| ols::fit(&rows, &y)).map_err(PyValueError::new_err)
 }
 
 /// {"ic", "n", "prior_ic", "prior_n", "min_prob"} → SkillWeight

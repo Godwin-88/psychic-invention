@@ -13,6 +13,8 @@ pub mod greeks;
 pub mod performance_monitor;
 pub mod risk;
 pub mod alpha;
+pub mod formula;
+pub mod graph;
 pub mod rl;
 pub mod vol;
 
@@ -156,6 +158,31 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rl::rl_rewards_json, m)?)?;
     m.add_function(wrap_pyfunction!(rl::rl_hedge_yardstick_json, m)?)?;
     m.add_function(wrap_pyfunction!(rl::rl_hedge_band, m)?)?;
+
+    // Breadth and signals: report cards, admission, speed, counts, formulas, networks
+    m.add_function(wrap_pyfunction!(alpha::alpha_remainder_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_alike, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_breadth, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_needed, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_point_card_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_share_card_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_compare_losses_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_direction_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_model_card_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_speed_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_surprise_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_behaviour_json, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_mean_correlation, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::factors_matched_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::factors_relative, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::factors_offsets, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::risk_reversion_json, m)?)?;
+    m.add_function(wrap_pyfunction!(formula::formula_inputs, m)?)?;
+    m.add_function(wrap_pyfunction!(formula::formula_value, m)?)?;
+    m.add_function(wrap_pyfunction!(graph::graph_concentration_json, m)?)?;
+    m.add_function(wrap_pyfunction!(graph::graph_neighbours, m)?)?;
+    m.add_function(wrap_pyfunction!(graph::graph_random_links, m)?)?;
 
     m.add_function(wrap_pyfunction!(performance_monitor::get_performance_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(performance_monitor::clear_performance_metrics, m)?)?;

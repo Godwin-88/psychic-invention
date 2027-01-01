@@ -84,3 +84,39 @@ def goals(fraction: float, target: float, floor: float, sharpe: Optional[float] 
 
 
 __all__ = ["best_ratio", "book", "causes", "components", "covariance", "equal_risk", "exposures", "goals", "growth", "least_risk"]
+
+
+def matched(last, new, variances: Sequence[float]) -> Dict[str, Any]:
+    """Which factor of the last fit each component of a new one continues, and its sign; loadings over the same names."""
+    return json.loads(_core.factors_matched_json(_table(last), _table(new), [float(v) for v in variances]))
+
+
+def relative(own: float, market: float, beta: float, sector: Optional[float] = None, gamma: Optional[float] = None, beta_sector: Optional[float] = None) -> float:
+    """A return less what market and sector explain: r - beta*m - gamma*(s - beta_sector*m)."""
+    return _core.factors_relative(float(own), float(market), float(beta), sector, gamma, beta_sector)
+
+
+def offsets(weight: Sequence[float], beta: Sequence[float], sector: Sequence[Optional[int]], gamma: Sequence[Optional[float]], beta_sector: Sequence[float]):
+    """(weight in SPY, weights in the sector funds) that take market and sector out of a book."""
+    return _core.factors_offsets([float(x) for x in weight], [float(x) for x in beta], list(sector), list(gamma), [float(x) for x in beta_sector])
+
+
+def reversion(moves: Sequence[float], days: int = 21, half_life: float = 21.0, seed: int = 0) -> Dict[str, Any]:
+    """Does a price turn back? Judged against random walks of the same length and the same calm and wild days."""
+    return json.loads(_core.risk_reversion_json(json.dumps({"moves": [float(x) for x in moves], "days": days, "half_life": half_life, "seed": seed})))
+
+
+def concentration(names: Sequence[str], links, risk: Sequence[float], shock: Optional[Sequence[float]] = None, passed_on: float = 0.5, starts: int = 20, seed: int = 0) -> Dict[str, Any]:
+    """Groups of linked companies, the one that carries most of the book's risk, and how a shock would spread."""
+    return json.loads(_core.graph_concentration_json(json.dumps({"names": list(names), "links": [list(x) for x in links], "risk": [float(x) for x in risk],
+                                                                 "shock": None if shock is None else [float(x) for x in shock], "passed_on": passed_on, "starts": starts, "seed": seed})))
+
+
+def neighbours(links, value: Sequence[Optional[float]]) -> List[Optional[float]]:
+    """Weighted mean of a figure over the neighbours of each node; None without a known one."""
+    return _core.graph_neighbours([tuple(x) for x in links], list(value))
+
+
+def random_links(nodes: int, links, seed: int) -> List[tuple]:
+    """As many links from each node, to nodes drawn at random: the control for `neighbours`."""
+    return _core.graph_random_links(int(nodes), [tuple(x) for x in links], int(seed))
