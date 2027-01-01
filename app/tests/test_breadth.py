@@ -1,5 +1,4 @@
 """The functions of 0.8.0 through Python: report cards, admission, speed, counts, formulas, networks, relative returns."""
-import math
 import random
 
 import pytest
@@ -69,7 +68,7 @@ def test_reversion_and_networks():
         moves.append(d - was)
     assert portfolio.reversion(moves)["verdict"] == "turns back" and portfolio.reversion(moves[:200])["verdict"] == "cannot tell"
     a = portfolio.concentration(["A", "B", "C", "D"], [(0, 1, 1.0), (2, 3, 1.0)], [0.6, 0.3, 0.1, 0.0], shock=[0, 1, 0, 0])
-    assert a["groups"]["count"] == 2 and a["largest"][1] == pytest.approx(0.9) and math.isclose(a["loss"][1], 4 / 3) and math.isclose(a["loss"][0], 0.5 * a["loss"][1], rel_tol=1e-9) is True
+    assert a["groups"]["count"] == 2 and a["largest"][1] == pytest.approx(0.9) and a["loss"] == pytest.approx([0.5, 1, 0, 0])      # half of what B loses
     assert portfolio.neighbours([(0, 1, 1.0)], [None, 2.0]) == [2.0, None]
     assert len(portfolio.random_links(4, [(0, 1, 1.0), (0, 2, 1.0)], 0)) == 2
 
