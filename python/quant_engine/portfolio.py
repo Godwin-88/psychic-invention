@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from quant_engine import _core
+from quant_engine._native import _core
 
 
 def _ask(call, request: Mapping[str, Any]) -> Dict[str, Any]:

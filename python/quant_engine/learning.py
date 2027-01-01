@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from quant_engine import _core
+from quant_engine._native import _core
 
 
 def rewards(changes: Sequence[float], costs: Sequence[float], equity: float, risk_aversion: float = 10.0) -> Dict[str, Any]:

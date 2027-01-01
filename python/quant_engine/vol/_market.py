@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from quant_engine import _core
+from quant_engine._native import _core
 
 Bar = Tuple[float, float, float, float]  # open, high, low, close, adjusted alike
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
-from quant_engine import _core
+from quant_engine._native import _core
 
 from .options import Contract
 

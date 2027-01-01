@@ -24,7 +24,7 @@ import json
 import math
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
-from quant_engine import _core
+from quant_engine._native import _core
 
 Component = Union[Tuple[str, float, float], Mapping[str, Any]]
 

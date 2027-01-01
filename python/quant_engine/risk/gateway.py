@@ -30,7 +30,7 @@ from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple, Union
 
-from quant_engine import _core
+from quant_engine._native import _core
 
 AssetClass = Literal["equity", "option", "crypto", "event"]
 Side = Literal["buy", "sell"]

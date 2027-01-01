@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from quant_engine import _core
+from quant_engine._native import _core
 
 Dividends = Sequence[Tuple[float, float]]  # (years from now, cash per share), sorted
 

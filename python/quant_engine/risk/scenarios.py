@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from quant_engine import _core
+from quant_engine._native import _core
 
 MEAN_BLOCK, PATHS = 63.0, 1000
 
