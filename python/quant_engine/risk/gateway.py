@@ -297,6 +297,8 @@ class RiskLimits:
     scenario_limit_pct: float = 0.10
     max_vega_pct: float = 0.005
     max_option_loss_pct: float = 0.10
+    max_event_contract_pct: float = 0.0025
+    max_event_window_pct: float = 0.01
 
     def __post_init__(self) -> None:
         for f in fields(self):

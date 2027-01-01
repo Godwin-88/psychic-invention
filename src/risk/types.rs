@@ -280,6 +280,9 @@ pub struct RiskLimits {
     pub max_vega_pct: f64,
     /// Largest possible loss of all options together / equity, without a model.
     pub max_option_loss_pct: f64,
+    /// At risk in one event contract, and in all contracts of one underlying and window / equity (rules 6).
+    pub max_event_contract_pct: f64,
+    pub max_event_window_pct: f64,
 }
 
 impl Default for RiskLimits {
@@ -321,6 +324,8 @@ impl Default for RiskLimits {
             scenario_limit_pct: 0.10,
             max_vega_pct: 0.005,
             max_option_loss_pct: 0.10,
+            max_event_contract_pct: 0.0025,
+            max_event_window_pct: 0.01,
         }
     }
 }
@@ -377,6 +382,20 @@ pub struct MarketContext {
     /// What a failed score of past forecasts multiplies VaR by (`backtest`), at least 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub charge: Option<f64>,
+    /// Event contracts, held, on their way or ordered → what decides them and how close that is (rules 6).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub events: BTreeMap<String, EventWindow>,
+}
+
+/// Contracts of the same `window` win and lose together.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EventWindow {
+    pub window: String,
+    /// Share of its life that is left.
+    pub left: f64,
+    /// Distance of the price from the strike in standard deviations of the time left; none: not known.
+    pub deviations: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

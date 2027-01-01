@@ -235,6 +235,63 @@ fn sector_of(inst: &Instrument) -> Option<&str> {
     inst.sector.as_deref().filter(|s| !s.is_empty())
 }
 
+/// From these rules on event contracts are kept small: for each contract, for each window, and not at the last moment.
+pub const EVENT_RULES: u32 = 6;
+
+#[allow(clippy::too_many_arguments)]
+fn event_checks(
+    c: &mut Checks,
+    ctx: &MarketContext,
+    package: &[&OrderProposal],
+    refs: &[f64],
+    quotes: &BTreeMap<String, Quote>,
+    loss: &BTreeMap<String, f64>,
+    limits: &RiskLimits,
+    equity: f64,
+    risk_reducing: bool,
+    tag: &dyn Fn(&str, &OrderProposal) -> String,
+) {
+    for (o, price) in package.iter().zip(refs).filter(|(o, _)| o.instrument.asset_class == AssetClass::Event) {
+        let sym = &o.instrument.symbol;
+        let Some(w) = ctx.events.get(sym).filter(|w| !w.window.is_empty()) else {
+            c.add(&tag("event_window", o), risk_reducing, format!("{sym}: what decides it, and when, is not known"), None, None);
+            continue;
+        };
+        let late = crate::digital::closing(w.left, w.deviations);
+        c.add(
+            &tag("event_window", o),
+            risk_reducing || !late,
+            format!(
+                "{:.0}% of its life left, the strike {} away{}",
+                100.0 * w.left,
+                w.deviations.map_or("an unknown distance".into(), |d| format!("{d:.1} standard deviations")),
+                if late { ": too late for a new contract" } else { "" }
+            ),
+            Some(w.left),
+            None,
+        );
+        // The book is valued at the middle; what is bought now is paid at the order's price.
+        let extra = if o.side == Side::Buy { o.quantity * (price - quotes.get(sym).map_or(*price, |q| q.mid())).max(0.0) } else { 0.0 };
+        let one = (loss.get(sym).copied().unwrap_or(0.0) + extra) / equity;
+        c.add(
+            &tag("event_stake", o),
+            risk_reducing || one <= limits.max_event_contract_pct,
+            format!("{:.2}% of equity at risk in this contract", 100.0 * one),
+            Some(one),
+            Some(limits.max_event_contract_pct),
+        );
+        // A held contract whose window is not known may hang on the same move, so it counts.
+        let all = loss.iter().filter(|(s, _)| ctx.events.get(*s).is_none_or(|x| x.window == w.window)).map(|(_, l)| l).sum::<f64>() + extra;
+        c.add(
+            &tag("event_window_stake", o),
+            risk_reducing || all / equity <= limits.max_event_window_pct,
+            format!("{:.2}% of equity at risk on {}", 100.0 * all / equity, w.window),
+            Some(all / equity),
+            Some(limits.max_event_window_pct),
+        );
+    }
+}
+
 type Book<'a> = BTreeMap<&'a str, (&'a Instrument, f64, f64)>;
 
 /// Checks that need the market context (rules 2): a loss nobody can simulate, an
@@ -932,6 +989,9 @@ pub fn evaluate(req: &EvaluateRequest) -> RiskDecision {
             Some(conc),
             Some(limits.max_concentration_pct),
         );
+    }
+    if let Some(ctx) = context.as_ref().filter(|x| x.rules >= EVENT_RULES) {
+        event_checks(&mut c, ctx, &package, &leg_refs, quotes, &event_loss, limits, equity, risk_reducing, &tag);
     }
     if let Some(cap) = limits.max_sector_pct {
         let mut sectors: Vec<&str> = package

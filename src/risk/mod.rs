@@ -455,3 +455,54 @@ pub fn attribution_split_json(py: Python<'_>, request: &str) -> PyResult<String>
     let d: attribution::Day = parse("day of a position", request)?;
     dump(&py.allow_threads(|| attribution::split(&d)).map_err(PyValueError::new_err)?)
 }
+
+// ── Event contracts (`digital`) ───────────────────────────────────────────────
+
+/// Value of one event contract; slope = ∂σ/∂ln K; seconds as years of 31,536,000
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn digital_value(spot: f64, strike: f64, years: f64, sigma: f64, rate: f64, dividend: f64, slope: f64, up: bool) -> PyResult<f64> {
+    crate::digital::value(spot, strike, years, sigma, rate, dividend, slope, up).map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+pub fn digital_deviations(spot: f64, strike: f64, years: f64, sigma: f64) -> PyResult<f64> {
+    crate::digital::deviations(spot, strike, years, sigma).map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+pub fn digital_pair_profit(up_paid: f64, down_paid: f64, rate: f64, years: f64) -> PyResult<f64> {
+    crate::digital::pair_profit(up_paid, down_paid, rate, years).map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+pub fn digital_not_behind(n: usize, p: f64, price: f64) -> PyResult<f64> {
+    crate::digital::not_behind(n, p, price).map_err(PyValueError::new_err)
+}
+
+#[derive(serde::Deserialize)]
+struct Steps {
+    prices: Vec<f64>,
+    seconds: f64,
+    every: usize,
+}
+
+/// Volatility of prices at equal steps: {prices, seconds, every} → {sigma, error, returns}
+#[pyfunction]
+pub fn digital_volatility_json(request: &str) -> PyResult<String> {
+    let s: Steps = parse("price steps", request)?;
+    dump(&crate::digital::volatility(&s.prices, s.seconds, s.every).map_err(PyValueError::new_err)?)
+}
+
+/// What resolved markets say about our prices and bets. JSON in, JSON out.
+#[pyfunction]
+pub fn digital_record_json(request: &str) -> PyResult<String> {
+    let rows: Vec<crate::digital::Resolved> = parse("resolved markets", request)?;
+    dump(&crate::digital::record(&rows).map_err(PyValueError::new_err)?)
+}
+
+/// How many contracts of one offer to take, and why not more. JSON in, JSON out.
+#[pyfunction]
+pub fn digital_stake_json(request: &str) -> PyResult<String> {
+    dump(&crate::digital::stake(&parse("offer", request)?).map_err(PyValueError::new_err)?)
+}

@@ -399,3 +399,9 @@ pub fn alpha_edge_json(request: &str) -> PyResult<String> {
     let r: edge::EdgeRequest = parse("edge request", request)?;
     dump(&edge::decide(&r))
 }
+
+/// Chance of at least one run of `k` successes in `n` trials of chance `p`
+#[pyfunction]
+pub fn alpha_run_chance(n: usize, k: usize, p: f64) -> PyResult<f64> {
+    record::run_chance(n, k, p).map_err(PyValueError::new_err)
+}

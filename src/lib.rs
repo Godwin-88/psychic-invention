@@ -1,6 +1,7 @@
 use pyo3::prelude::*;
 
 pub mod black_scholes;
+pub mod digital;
 pub mod monte_carlo;
 pub mod american;
 pub mod option;
@@ -43,6 +44,8 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(monte_carlo::price_call_mc, m)?)?;
     m.add_function(wrap_pyfunction!(monte_carlo::price_put_mc, m)?)?;
     m.add_function(wrap_pyfunction!(monte_carlo::price_mc_with_error, m)?)?;
+    m.add_function(wrap_pyfunction!(monte_carlo::price_even, m)?)?;
+    m.add_function(wrap_pyfunction!(alpha::alpha_run_chance, m)?)?;
 
     // One contract: Greeks, implied volatility, assignment, profit; and tests of quotes
     m.add_function(wrap_pyfunction!(option::option_greeks_json, m)?)?;
@@ -186,6 +189,13 @@ pub fn pricing_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(graph::graph_random_links, m)?)?;
 
     // Option book: hedging by band, insurance, causes of a day, far strikes
+    m.add_function(wrap_pyfunction!(risk::digital_value, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::digital_deviations, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::digital_pair_profit, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::digital_not_behind, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::digital_volatility_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::digital_record_json, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::digital_stake_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::hedge_advise_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::hedge_simulate_json, m)?)?;
     m.add_function(wrap_pyfunction!(risk::hedge_skew_delta, m)?)?;

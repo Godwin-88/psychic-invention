@@ -322,6 +322,11 @@ def direction(called: Sequence[bool], came: Sequence[bool]) -> Dict[str, Any]:
     return _call(_core.alpha_direction_json, {"called": [bool(x) for x in called], "came": [bool(x) for x in came]})
 
 
+def run_chance(trials: int, run: int, chance: float) -> float:
+    """Chance of at least one run of `run` or more successes in `trials` independent trials."""
+    return _core.alpha_run_chance(int(trials), int(run), float(chance))
+
+
 def model_card(request: Mapping[str, Any]) -> Dict[str, Any]:
     """May this model record forecasts? Judged on ordered folds against equal weights and linear regression."""
     return _call(_core.alpha_model_card_json, request)

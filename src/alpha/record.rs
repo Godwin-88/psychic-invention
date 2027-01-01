@@ -53,6 +53,29 @@ pub fn arcsine(x: f64) -> f64 {
     std::f64::consts::FRAC_2_PI * x.clamp(0.0, 1.0).sqrt().asin()
 }
 
+/// Chance of at least one run of `k` or more successes in `n` independent trials of chance `p`: exact, by the length of the run
+/// that is going on (Sinclair, *Volatility Trading* ch. 8: 8 wins in a row in 100 trades at 55% are no wonder).
+pub fn run_chance(n: usize, k: usize, p: f64) -> Result<f64, String> {
+    if k == 0 || n > 1_000_000 || k > 10_000 || !(0.0..=1.0).contains(&p) {
+        return Err("a run of at least 1, up to a million trials and a chance in [0, 1]".into());
+    }
+    if k > n {
+        return Ok(0.0);
+    }
+    let mut at = vec![0.0; k]; // at[j]: no run yet, the last j trials were successes
+    at[0] = 1.0;
+    let mut done = 0.0;
+    for _ in 0..n {
+        let open: f64 = at.iter().sum();
+        done += at[k - 1] * p;
+        for j in (1..k).rev() {
+            at[j] = at[j - 1] * p;
+        }
+        at[0] = open * (1.0 - p);
+    }
+    Ok(done.clamp(0.0, 1.0))
+}
+
 pub fn longest_run_by_luck(n: usize, q: f64) -> f64 {
     if n == 0 || !(q > 0.0) {
         return 0.0;
@@ -140,6 +163,16 @@ pub fn figures(returns: &[f64], periods_per_year: f64) -> Result<Record, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eight_wins_in_a_row_are_luck_in_31_of_100_records() {
+        assert!((run_chance(100, 8, 0.55).unwrap() - 0.31).abs() < 0.01, "{}", run_chance(100, 8, 0.55).unwrap());
+        assert!((run_chance(3, 2, 0.5).unwrap() - 3.0 / 8.0).abs() < 1e-15);
+        assert_eq!((run_chance(5, 6, 0.9).unwrap(), run_chance(5, 5, 1.0).unwrap(), run_chance(5, 1, 0.0).unwrap()), (0.0, 1.0, 0.0));
+        assert!((run_chance(50, 1, 0.02).unwrap() - (1.0 - 0.98f64.powi(50))).abs() < 1e-12);
+        assert!(run_chance(5, 0, 0.5).is_err() && run_chance(5, 2, f64::NAN).is_err());
+    }
+
     use rand::{rngs::StdRng, Rng, SeedableRng};
     use rand_distr::StandardNormal;
 
