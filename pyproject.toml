@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "quant_engine"
-version = "0.6.0"
+version = "0.6.1"
 description = "Derivatives pricing (Rust core), risk and portfolio analytics library"
 readme = "README.md"
 requires-python = ">=3.10"
